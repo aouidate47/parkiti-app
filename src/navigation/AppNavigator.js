@@ -1,0 +1,158 @@
+// ─────────────────────────────────────────────
+//  NAVIGATION
+// ─────────────────────────────────────────────
+import React, { useState, useEffect } from "react";
+import { NavigationContainer }        from "@react-navigation/native";
+import { createStackNavigator }       from "@react-navigation/stack";
+import { onAuthStateChanged }         from "firebase/auth";
+import { doc, getDoc }                from "firebase/firestore";
+import { auth, db }                   from "../config/firebase";
+
+import IntrologScreen             from "../screens/SplashScreen";
+import LoginScreen                from "../screens/LoginScreen";
+import RegisterScreen             from "../screens/RegisterScreen";
+import GuardShell                 from "../navigation/GuardShell";        // ← was GuardDashboard
+import GuardSetupScreen           from "../screens/GuardSetupScreen";
+import DriverMapScreen            from "../screens/DriverMapScreen";
+import ReservationScreen          from "../screens/reservationScreen";
+import RequestDriverHistoryScreen from "../screens/RequestDriverHistoryScreen";
+import AdScreen                   from "../screens/AdScreen";
+import SupportScreen              from "../screens/SupportScreen";
+import SettingsScreen             from "../screens/SettingsScreen";
+import SecurityScreen             from "../screens/SecurityScreen";
+import SavedPlacesScreen          from "../screens/SavedPlacesScreen";
+import HelpDriverScreen           from "../screens/HelpDriverScreen";
+import HelpGuardScreen            from "../screens/HelpGuardScreen";
+import HomeScreen                 from "../screens/HomeScreen";
+import NotificationScreen         from "../screens/NotificationScreen";
+import ChatScreen                 from "../screens/ChatScreen";
+import ProfileInfoScreen          from "../screens/ProfileInfoScreen";
+// GuardChatsScreen and RequestGuardHistoryScreen are no longer
+// registered here — they're tabs inside GuardShell now.
+
+const Stack = createStackNavigator();
+
+export default function AppNavigator() {
+  const [user,       setUser]       = useState(null);
+  const [profile,    setProfile]    = useState(null);
+  const [authReady,  setAuthReady]  = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      if (currentUser) {
+        const snap = await getDoc(doc(db, "users", currentUser.uid));
+        const data = snap.data() ?? {};
+        setUser(currentUser);
+        setProfile({ ...data, uid: currentUser.uid });
+      } else {
+        setUser(null);
+        setProfile(null);
+      }
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  if (!authReady || !videoReady) {
+    return <IntrologScreen onVideoEnd={() => setVideoReady(true)} />;
+  }
+
+  const getInitialRoute = () => {
+    if (!user) return "Login";
+    if (profile?.role === "guard") {
+      return profile?.lotId ? "GuardDashboard" : "GuardSetup";
+    }
+    return "DriverMap";
+  };
+
+  const getAdParams = () => {
+    if (profile?.role === "guard") {
+      return {
+        nextScreen: "GuardDashboard",
+        params: { profile },
+      };
+    }
+    return {
+      nextScreen: "DriverMap",
+      params: { driverId: user?.uid, driverName: profile?.name },
+    };
+  };
+
+  return (
+    <NavigationContainer>
+      <Stack.Navigator
+  key={user?.uid ?? "guest"}
+  initialRouteName={getInitialRoute()}
+  screenOptions={{ headerShown: false, animationEnabled: true }}
+>
+        {/* ── Auth ── */}
+        <Stack.Screen name="Login"    component={LoginScreen} />
+        <Stack.Screen name="Register" component={RegisterScreen} />
+
+        {/* ── Ad ── */}
+        <Stack.Screen
+          name="AdScreen"
+          component={AdScreen}
+          initialParams={getAdParams()}
+          options={{ gestureEnabled: false }}
+        />
+
+        {/* ── Guard — now a single Shell hosting the Home/Reservations/Chat tabs ── */}
+        <Stack.Screen
+          name="GuardDashboard"
+          component={GuardShell}
+          initialParams={profile?.role === "guard" ? { profile } : undefined}
+        />
+        <Stack.Screen
+          name="GuardSetup"
+          component={GuardSetupScreen}
+          initialParams={
+            profile?.role === "guard"
+              ? { uid: user?.uid, name: profile?.name, phone: profile?.phone }
+              : undefined
+          }
+        />
+
+        {/* ── Driver ── */}
+        <Stack.Screen
+          name="DriverMap"
+          component={DriverMapScreen}
+          initialParams={{ driverId: user?.uid, driverName: profile?.name }}
+        />
+
+        <Stack.Screen
+          name="reservation"
+          component={ReservationScreen}
+        />
+
+        {/* Chat is reached from inside GuardShell tabs via parentNavigation,
+            and from driver screens directly — stays a top-level Stack screen
+            so it pushes over the tab bar instead of living inside it. */}
+        <Stack.Screen
+          name="Chat"
+          component={ChatScreen}
+        />
+
+        {/* Opened by tapping the other person's pfp inside ChatScreen —
+            shows their avatar, name, join date, rating, and lets the
+            current user rate them once the reservation is paid/confirmed. */}
+        <Stack.Screen
+          name="ProfileInfo"
+          component={ProfileInfoScreen}
+        />
+
+        {/* ── Drawer screens ── */}
+        <Stack.Screen name="Support"              component={SupportScreen}              options={{ headerShown: false }} />
+        <Stack.Screen name="Settings"             component={SettingsScreen}             options={{ headerShown: false }} />
+        <Stack.Screen name="Security"             component={SecurityScreen}             options={{ headerShown: false }} />
+        <Stack.Screen name="SavedPlaces"          component={SavedPlacesScreen}          options={{ headerShown: false }} />
+        <Stack.Screen name="Home"                 component={HomeScreen}                 options={{ headerShown: false }} />
+        <Stack.Screen name="Help"                 component={HelpDriverScreen}           options={{ headerShown: false }} />
+        <Stack.Screen name="HelpGuard"            component={HelpGuardScreen}            options={{ headerShown: false }} />
+        <Stack.Screen name="RequestDriverHistory" component={RequestDriverHistoryScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Notifications"        component={NotificationScreen}         options={{ headerShown: false }} />
+      </Stack.Navigator>
+    </NavigationContainer>
+  );
+}
