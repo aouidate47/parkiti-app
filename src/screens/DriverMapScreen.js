@@ -1047,7 +1047,7 @@ export default function DriverMapScreen({ navigation, route }) {
           ref={mapRef}
           style={s.map}
           initialRegion={initialRegion}
-          mapType="none"
+          mapType="standard"
           showsUserLocation={true}
           showsMyLocationButton={!isNavigating}
           showsCompass

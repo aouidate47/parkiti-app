@@ -314,7 +314,10 @@ function TopUpModal({ visible, onClose, onSuccess, uid }) {
     try {
       const res = await fetch(`${API_BASE_URL}/payments/cmi/create-session`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${await getAuth().currentUser?.getIdToken()}`,
+        },
         body: JSON.stringify({ uid, amount: amt }),
       });
       const data = await res.json();
@@ -550,15 +553,6 @@ export default function ReservationScreen({ navigation, route }) {
     }
     setLoading(true);
     try {
-      if (paymentMethod === "wallet") {
-        const nb = parseFloat((walletBalance - amount).toFixed(2));
-        await updateDoc(doc(db, "users", uid), { walletBalance: nb });
-        setWalletBalance(nb);
-        await addDoc(collection(db, "walletTransactions"), {
-          userId: uid, type: "payment", amount: -amount, balance: nb,
-          lotId: lot?.id || "unknown", method: "wallet", createdAt: serverTimestamp(),
-        });
-      }
       const ticketCode = `PKT-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
       const now = new Date();
       const timeStr = now.toLocaleString("fr-FR");
@@ -588,10 +582,11 @@ export default function ReservationScreen({ navigation, route }) {
       await AsyncStorage.setItem("lastTicket", JSON.stringify(tk));
       setReservationId(resId);
       setTicket(tk);
-    } catch (err) {
       if (paymentMethod === "wallet") {
-        try { await updateDoc(doc(db, "users", uid), { walletBalance }); } catch (_) {}
+        const updatedWallet = await getDoc(doc(db, "users", uid));
+        setWalletBalance(Number(updatedWallet.data()?.walletBalance || 0));
       }
+    } catch (err) {
       Alert.alert(t.error, t.reservationImpossible);
       console.error(err);
     } finally { setLoading(false); }

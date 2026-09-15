@@ -1,13 +1,14 @@
-const functions = require("firebase-functions");
+const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const admin = require("firebase-admin");
 
 if (!admin.apps.length) admin.initializeApp();
 
 const db = admin.firestore();
 
-exports.onRatingCreated = functions.firestore
-  .onDocumentCreated("ratings/{ratingId}", async (snap, context) => {
-    const { ratingId } = context.params;
+exports.onRatingCreated = onDocumentCreated("ratings/{ratingId}", async (event) => {
+    const { ratingId } = event.params;
+    const snap = event.data;
+    if (!snap) return null;
     const rating = snap.data();
     const { ratedUserId, stars } = rating;
 

@@ -17,7 +17,7 @@ import {
   where,
   runTransaction,
 } from "firebase/firestore";
-import { db,} from "../config/firebase";
+import { auth, db } from "../config/firebase";
 
 
 export const createParkingLot = async ({
@@ -124,39 +124,58 @@ export const updateSpotCount = async (lotId, delta) => {
 // ── RESERVATIONS ──────────────────────────────
 
 export const createReservation = async ({
-  lotId, driverId, driverName, lotName,
-  amount, estimatedArrival, paymentMethod, ticketCode, guardId, duration, status, time,
+  lotId, driverId, driverName, lotName, spotNumber,
+  amount, parkingCost, reservationFee, estimatedArrival, paymentMethod,
+  ticketCode, guardId, duration, durationMinutes, status, time,
 }) => {
-
-  // ✅ declare first
-  let resId;
-
-  const ref = await addDoc(collection(db, "reservations"), {
-    lotId, driverId, driverName, lotName, amount,
-    estimatedArrival, paymentMethod, duration,
-    ticketCode: ticketCode || null,
-    guardId: guardId || null,
-    status: status || "pending",
-    time: time || null,
-    createdAt: serverTimestamp(),
-    expiresAt: new Date(Date.now() + 30 * 60 * 1000),
-  });
-
-  // ✅ then assign
-  resId = ref.id;
-
+  const reservationRef = doc(collection(db, "reservations"));
   await runTransaction(db, async (transaction) => {
     const lotRef = doc(db, "parkingLots", lotId);
     const lotSnap = await transaction.get(lotRef);
     if (!lotSnap.exists()) throw new Error("Lot not found");
 
+    const userRef = doc(db, "users", driverId);
+    const userSnap = paymentMethod === "wallet" ? await transaction.get(userRef) : null;
+
     const data = lotSnap.data();
     if ((data.available || 0) <= 0) throw new Error("No spots available");
+    if (paymentMethod === "wallet") {
+      const balance = Number(userSnap?.data()?.walletBalance || 0);
+      if (balance < Number(amount)) throw new Error("Insufficient wallet balance");
+    }
 
+    transaction.set(reservationRef, {
+      lotId, driverId, driverName, lotName, spotNumber: spotNumber || null,
+      amount, parkingCost: parkingCost ?? null, reservationFee: reservationFee ?? null,
+      estimatedArrival, paymentMethod, duration, durationMinutes: durationMinutes ?? null,
+      ticketCode: ticketCode || null,
+      guardId: guardId || null,
+      status: status || "pending",
+      time: time || null,
+      createdAt: serverTimestamp(),
+      expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+    });
     transaction.update(lotRef, {
       reserved: (data.reserved || 0) + 1,
       available: Math.max((data.available || 0) - 1, 0),
+      lastReservationId: reservationRef.id,
     });
+
+    if (paymentMethod === "wallet") {
+      const balance = Number(userSnap.data().walletBalance || 0);
+      const newBalance = Number((balance - Number(amount)).toFixed(2));
+      transaction.update(userRef, { walletBalance: newBalance });
+      transaction.set(doc(collection(db, "walletTransactions")), {
+        userId: driverId,
+        type: "payment",
+        amount: -Number(amount),
+        balance: newBalance,
+        lotId,
+        reservationId: reservationRef.id,
+        method: "wallet",
+        createdAt: serverTimestamp(),
+      });
+    }
   });
 
   // ── Notify driver
@@ -176,7 +195,7 @@ export const createReservation = async ({
     });
   }
 
-  return resId;
+  return reservationRef.id;
 };
 
 // Guard confirms a reservation
@@ -236,22 +255,32 @@ export const validateTicketCode = async (ticketCode) => {
   const snapshot = await getDocs(q);
   if (snapshot.empty) return null;
   const docSnap = snapshot.docs[0];
-  const data = docSnap.data();
-  await updateDoc(docSnap.ref, { status: "confirmed" });
+  const guardUid = auth.currentUser?.uid;
+  if (!guardUid) return null;
 
-  if (data.lotId) {
+  return runTransaction(db, async (transaction) => {
+    const reservationSnap = await transaction.get(docSnap.ref);
+    if (!reservationSnap.exists()) return null;
+    const data = reservationSnap.data();
+    if (data.guardId !== guardUid || !["pending", "paid"].includes(data.status)) return null;
+    if (data.expiresAt?.toMillis && data.expiresAt.toMillis() <= Date.now()) return null;
+
     const lotRef = doc(db, "parkingLots", data.lotId);
-    const lotSnap = await getDoc(lotRef);
-    if (lotSnap.exists()) {
-      const lotData = lotSnap.data();
-      await updateDoc(lotRef, {
-        reserved: Math.max((lotData.reserved || 0) - 1, 0),
-        occupied: (lotData.occupied || 0) + 1,
-      });
-    }
-  }
+    const lotSnap = await transaction.get(lotRef);
+    if (!lotSnap.exists()) return null;
+    const lotData = lotSnap.data();
+    const reserved = Math.max(Number(lotData.reserved || 0) - 1, 0);
+    const occupied = Number(lotData.occupied || 0) + 1;
 
-  return { id: docSnap.id, ...docSnap.data() };
+    transaction.update(reservationSnap.ref, { status: "confirmed" });
+    transaction.update(lotRef, {
+      reserved,
+      occupied,
+      lastReservationId: reservationSnap.id,
+    });
+
+    return { id: reservationSnap.id, ...data, status: "confirmed" };
+  });
 };
 
 // ── PUBLIC PROFILES ───────────────────────────

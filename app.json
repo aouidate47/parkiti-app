@@ -10,7 +10,9 @@
       "android"
     ],
     "ios": {
+      "bundleIdentifier": "com.ayoub911.marrakechsmartparking",
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "Nous avons besoin de la caméra pour prendre votre photo de profil.",
         "NSPhotoLibraryUsageDescription": "Nous avons besoin d'accéder à vos photos pour choisir une photo de profil."
       }
@@ -57,7 +59,8 @@
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS"
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.POST_NOTIFICATIONS"
       ]
     },
     "owner": "ayoub911"
