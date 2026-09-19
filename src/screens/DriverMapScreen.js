@@ -147,6 +147,25 @@ const getClosedPriceLabel = (lot) => {
 
 const getLotPriceValue = (lot) => lot.pricing?.pricePerHour ?? lot.pricePerHour ?? lot.pricing?.["1h"] ?? lot.tarif ?? 15;
 
+const formatTravelTime = (minutes) => {
+  if (minutes == null) return "";
+  const roundedMinutes = Math.max(0, Math.round(Number(minutes)));
+  const hours = Math.floor(roundedMinutes / 60);
+  const remainingMinutes = roundedMinutes % 60;
+  if (hours === 0) return `${roundedMinutes} min`;
+  if (remainingMinutes === 0) return `${hours}h`;
+  return `${hours}h${remainingMinutes}`;
+};
+
+const formatTravelTimeSpeech = (minutes) => {
+  const roundedMinutes = Math.max(0, Math.round(Number(minutes)));
+  const hours = Math.floor(roundedMinutes / 60);
+  const remainingMinutes = roundedMinutes % 60;
+  if (hours === 0) return `${roundedMinutes} minutes`;
+  if (remainingMinutes === 0) return `${hours} ${hours === 1 ? "heure" : "heures"}`;
+  return `${hours} ${hours === 1 ? "heure" : "heures"} et ${remainingMinutes} minutes`;
+};
+
 const fallbackLots = [
   { id: "central-a",  name: "Parking Central Zone A",  available: 0,  capacity: 20, latitude: 31.6295, longitude: -7.9811, isOnline: true,  pricing: { "1h": 10 } },
   { id: "medina-c",   name: "Parking Medina Zone C",   available: 3,  capacity: 20, latitude: 31.6320, longitude: -7.9880, isOnline: true,  pricing: { "1h": 15 } },
@@ -600,6 +619,12 @@ export default function DriverMapScreen({ navigation, route }) {
   const speakDarija = useCallback((mins) => {
     if (mins <= 0) speak("لبارك وصلتي", true);
     else if (mins === 1) speak("غادي توصل دابا، دقيقة واحدة", true);
+    else if (mins >= 60) {
+      const hours = Math.floor(mins / 60);
+      const remainingMinutes = mins % 60;
+      if (remainingMinutes === 0) speak(`غادي توصل من بعد ${hours} ساعة`, true);
+      else speak(`غادي توصل من بعد ${hours} ساعة و ${remainingMinutes} دقيقة`, true);
+    }
     else speak(`غادي توصل من بعد ${mins} دقايق`, true);
   }, [speak]);
 
@@ -664,7 +689,7 @@ export default function DriverMapScreen({ navigation, route }) {
     }
     if (lastSpokenMinute.current !== mins) {
       lastSpokenMinute.current = mins;
-      darijaMode ? speakDarija(mins) : mins === 1 ? speak("Vous arriverez dans une minute.") : speak(`Vous arriverez dans ${mins} minutes.`);
+      darijaMode ? speakDarija(mins) : speak(`Vous arriverez dans ${formatTravelTimeSpeech(mins)}.`);
       playBeep();
     }
   }, [speak, speakDarija, playBeep, darijaMode, checkWalkingLeg, driverId]);
@@ -1119,7 +1144,7 @@ export default function DriverMapScreen({ navigation, route }) {
         {isNavigating && distance && (
           <View style={[s.navBanner, { backgroundColor: T.bg, borderColor: T.navBannerBorder }]}>
             <View style={s.navBannerLeft}>
-              <Text style={[s.navBannerEta, { color: ACCENT }]}>{minutesLeft != null ? `${minutesLeft} min` : duration}</Text>
+              <Text style={[s.navBannerEta, { color: ACCENT }]}>{minutesLeft != null ? formatTravelTime(minutesLeft) : duration}</Text>
               <Text style={[s.navBannerName, { color: T.text }]} numberOfLines={1}>{isRerouting ? t.recalculating : selectedLot?.name}</Text>
               <Text style={[s.navBannerDist, { color: T.textMuted }]}>{distance}</Text>
             </View>

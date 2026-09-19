@@ -337,7 +337,7 @@ export default function RegisterScreen({ navigation }) {
             style={styles.input}
             value={phone}
             onChangeText={setPhone}
-            placeholder="+212612345678"
+            placeholder="612345678"
             placeholderTextColor={theme.textMuted}
             keyboardType="phone-pad"
           />

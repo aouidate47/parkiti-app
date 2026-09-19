@@ -71,7 +71,7 @@ export default function SupportScreen({ navigation }) {
         <View style={styles.quickRow}>
           <TouchableOpacity
             style={styles.quickBtn}
-            onPress={() => Linking.openURL("https://wa.me/212600000000")}
+            onPress={() => Linking.openURL("https://wa.me/212645297934")}
           >
             <Ionicons name="logo-whatsapp" size={26} color={theme.brandAccent} style={styles.quickIcon} />
             <Text style={styles.quickLabel}>WhatsApp</Text>
