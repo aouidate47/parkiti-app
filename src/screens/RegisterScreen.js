@@ -32,8 +32,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { registerUser } from "../services/auth";
 import { SHADOW, useTheme } from "../config/theme";
 import { isValidPhone, pseudoEmailFromPhone } from "../utils/phone";
+import { API_BASE_URL } from "../config/api";
 
-const API_BASE = "https://your-ngrok-or-domain.example.com";
 const OTP_ENABLED = false;
 
 const isValidCIN = (v) => /^[A-Za-z]{1,2}[0-9]{4,8}$/.test(v.trim());

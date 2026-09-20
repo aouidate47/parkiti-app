@@ -32,23 +32,28 @@ const PARKING_CLOSED_IMG = require("../../reservationpngs/blackparking.png");
 
 const { width: SW, height: SH } = Dimensions.get("window");
 
-
+// How long the "confirming payment" screen waits for the server before giving up
+const CONFIRM_TIMEOUT_MS = 90000;
 
 // ─── Pricing config (per lot, with fallback defaults) ─────────
 // basePricePerHour: DH charged per hour, billed in 30-min blocks
 // dayCapPrice: max total charge regardless of duration (protects long stays)
-// reservationFee: flat fee for holding the spot, added once on top
+// reservationFeePercent: markup for holding the spot, added on top
+//
+// Field names match what GuardSetupScreen / DriverMapScreen save:
+//   pricing.pricePerHour (or lot.pricePerHour) and pricing.dayPrice (or lot.dayPrice).
+// The old names (basePricePerHour / dayCapPrice) are still accepted as fallbacks.
 const getLotPricing = (lot) => {
   const p = lot?.pricing || {};
   return {
-    basePricePerHour: p.basePricePerHour ?? 5,
-    dayCapPrice: p.dayCapPrice ?? 25,
+    basePricePerHour: p.pricePerHour ?? lot?.pricePerHour ?? p.basePricePerHour ?? 5,
+    dayCapPrice: p.dayPrice ?? lot?.dayPrice ?? p.dayCapPrice ?? 25,
     reservationFeePercent: p.reservationFeePercent ?? 0.20, // 20% markup
   };
 };
 
 // Calculates parking cost from a duration in minutes, billed per 30-min
-// block at basePricePerHour, capped at dayCapPrice, plus a flat reservation fee.
+// block at basePricePerHour, capped at dayCapPrice, plus a reservation fee.
 function calculateParkingCost(durationMinutes, pricing) {
   const { basePricePerHour, dayCapPrice, reservationFeePercent } = pricing;
   const blocks30min = Math.max(1, Math.ceil(durationMinutes / 30));
@@ -149,7 +154,7 @@ function WalletCard({ balance, lastFour = "6346", onPress }) {
       <View style={[walletStyles.shadowWrapper, isDark && walletStyles.shadowWrapperDark]}>
         <View style={[walletStyles.contactShadowWrapper, isDark && walletStyles.contactShadowWrapperDark]}>
         <View style={walletStyles.card}>
-        
+
 
         <View style={walletStyles.topRow}>
   <View style={walletStyles.logoWrap}>
@@ -307,18 +312,25 @@ function TopUpModal({ visible, onClose, onSuccess, uid }) {
   const [confirming, setConfirming] = useState(false); // true once we're waiting on the server
   const [txnStatus, setTxnStatus] = useState(null);    // "pending" | "completed" | "failed"
 
+  // session is cleared once the WebView hits a callback URL, so the order id
+  // is kept in its own state for the confirmation listener.
+  const [pendingOrderId, setPendingOrderId] = useState(null);
+
   const startPayment = async () => {
     const amt = parseFloat(amount);
     if (!amt || amt <= 0) { Alert.alert(t.error, t.invalidAmount); return; }
     setLoading(true);
     try {
+      const user = getAuth().currentUser;
+      if (!user) throw new Error("not-signed-in");
+      const token = await user.getIdToken();
       const res = await fetch(`${API_BASE_URL}/payments/cmi/create-session`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${await getAuth().currentUser?.getIdToken()}`,
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ uid, amount: amt }),
+        body: JSON.stringify({ uid: uid || user.uid, amount: amt }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || t.serverError);
@@ -337,19 +349,12 @@ function TopUpModal({ visible, onClose, onSuccess, uid }) {
     }
   };
 
-  // While confirming, listen for the server (CMI callback route) to update
-  // this transaction's status. Nothing here ever writes walletBalance itself.
-  useEffect(() => {
-    if (!confirming || !session?.orderId) return;
-    const orderId = session?.orderId;
-  }, [confirming]);
-
-  // NOTE: session is cleared before we start confirming, so we track orderId separately.
-  const [pendingOrderId, setPendingOrderId] = useState(null);
   useEffect(() => {
     if (session?.orderId) setPendingOrderId(session.orderId);
   }, [session]);
 
+  // While confirming, listen for the server (CMI callback route) to update
+  // this transaction's status. Nothing here ever writes walletBalance itself.
   useEffect(() => {
     if (!confirming || !pendingOrderId) return;
     const unsub = onSnapshot(doc(db, "walletTransactions", pendingOrderId), (snap) => {
@@ -370,6 +375,21 @@ function TopUpModal({ visible, onClose, onSuccess, uid }) {
     });
     return unsub;
   }, [confirming, pendingOrderId]);
+
+  // Safety net: if the server never answers, don't leave the user stuck on the
+  // "please wait" screen forever.
+  useEffect(() => {
+    if (!confirming) return;
+    const timer = setTimeout(() => {
+      setConfirming(false);
+      setPendingOrderId(null);
+      Alert.alert(
+        t.error,
+        t.confirmationTimeout ?? "Confirmation non reçue. Vérifiez votre solde dans quelques minutes."
+      );
+    }, CONFIRM_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [confirming]);
 
   if (!visible) return null;
 
@@ -483,7 +503,7 @@ export default function ReservationScreen({ navigation, route }) {
   const [loadingWallet,   setLoadingWallet]   = useState(true);
   const [showTopUp,       setShowTopUp]       = useState(false);
   const [awaitingConfirm, setAwaitingConfirm] = useState(false);
-  
+
 
   const auth = getAuth();
   const uid  = auth.currentUser?.uid || driverId || "anonymous";
@@ -614,8 +634,8 @@ export default function ReservationScreen({ navigation, route }) {
                 <Text style={{ color: "#101010", fontWeight: "800", letterSpacing: 2, marginTop: 10, fontSize: 12 }}>{ticket.ticketCode}</Text>
                 <Text style={{ color: "#999", fontSize: 11, marginTop: 4 }}>{t.showQrToGuard}</Text>
               </View>
-            
-              
+
+
                           ) : (
               <View style={{ alignItems: "center", padding: 20 }}>
                 <MaterialCommunityIcons name="cash" size={48} color="#2E7D32" />
@@ -642,7 +662,7 @@ export default function ReservationScreen({ navigation, route }) {
                   </View>
                 )}
               </View>
-            
+
             )}
             {[[t.driver, ticket.driverName], [t.spotLabelShort, `S-${ticket.spotNumber}`],
               [t.duration, ticket.durationLabel], [t.amount, `${ticket.amount} DH`], [t.date, ticket.time]
@@ -734,7 +754,7 @@ export default function ReservationScreen({ navigation, route }) {
             <View style={s.recapRow}>
               <Text style={s.recapKey}>{t.parkingCostLabel}</Text>
               <Text style={s.recapVal}>
-                {costBreakdown.parkingCost} DH/h{costBreakdown.hitDailyCap ? ` ${t.dayCapSuffix}` : ""}
+                {costBreakdown.parkingCost} DH{costBreakdown.hitDailyCap ? ` ${t.dayCapSuffix}` : ""}
               </Text>
             </View>
             <View style={s.recapRow}>
@@ -774,6 +794,7 @@ export default function ReservationScreen({ navigation, route }) {
         visible={showTopUp}
         onClose={() => setShowTopUp(false)}
         onSuccess={handleTopUpSuccess}
+        uid={uid}
       />
     </SafeAreaView>
   );
