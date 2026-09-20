@@ -15,6 +15,7 @@ const logger = require("firebase-functions/logger");
 exports.remindGuardsToUpdate   = require('./remindguardstoupdate').remindGuardsToUpdate;
 exports.onRatingCreated        = require('./OnRatingCreated').onRatingCreated;
 exports.onReservationCancelled = require('./FunctionsWalletCancellation').onReservationCancelled;
+// exports.createReservation      = require("./createReservation").createReservation;
 
 // For cost control, you can set the maximum number of containers that can be
 // running at the same time. This helps mitigate the impact of unexpected
