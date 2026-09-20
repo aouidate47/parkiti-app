@@ -163,6 +163,13 @@ service cloud.firestore {
                 + resource.data.amount)
            ) < 0.011;
 
+      // Driver taps "I arrived": only driverArrivedAt may be added, once, on a live reservation.
+      allow update: if request.auth != null
+        && resource.data.driverId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driverArrivedAt'])
+        && resource.data.get('driverArrivedAt', null) == null
+        && resource.data.status in ['pending', 'paid', 'confirmed', 'awaiting_driver_confirmation'];
+
       allow delete: if request.auth != null
         && resource.data.driverId == request.auth.uid
         && resource.data.status == 'pending';
