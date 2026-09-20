@@ -31,11 +31,12 @@ import { useT } from "../config/i18n";
 import {
   collection, query, where, getDocs, addDoc, deleteDoc, doc,
   serverTimestamp, getDoc, onSnapshot, updateDoc, arrayUnion,
+  runTransaction, setDoc,
 } from "firebase/firestore";
 
 const OSRM_SERVER_URL            = "https://router.project-osrm.org";
 const OFF_ROUTE_THRESHOLD_METERS = 50;
-const ARRIVAL_WALK_THRESHOLD_M   = 80; // if real destination is further than this from the lot, offer a walking leg
+const ARRIVAL_WALK_THRESHOLD_M   = 80; 
 
 const MOROCCO_BOUNDS = {
   minLat: 27.66, maxLat: 35.93,
@@ -248,6 +249,11 @@ export default function DriverMapScreen({ navigation, route }) {
   const [hasReservation, setHasReservation]           = useState(false);
   const [lastTicket, setLastTicket]                   = useState(null);
   const [ticketVisible, setTicketVisible]             = useState(false);
+  const [hasArrived, setHasArrived]                   = useState(false);
+  const [ratingVisible, setRatingVisible]             = useState(false);
+  const [ratingStars, setRatingStars]                 = useState(0);
+  const [ratingSending, setRatingSending]             = useState(false);
+  const [arrivalInfo, setArrivalInfo]                 = useState(null); 
   const [destinationLabel, setDestinationLabel]       = useState(null);
   const [destinationCoords, setDestinationCoords]     = useState(null); 
   const [walkingInfo, setWalkingInfo]                 = useState(null); 
@@ -289,6 +295,7 @@ export default function DriverMapScreen({ navigation, route }) {
   const activeReservationIdRef = useRef(null);
 
   useEffect(() => { activeReservationIdRef.current = activeReservationId; }, [activeReservationId]);
+  useEffect(() => { setHasArrived(false); }, [activeReservationId]);
   useEffect(() => {
     const id = sheetHeight.addListener(({ value }) => { sheetHeightValueRef.current = value; });
     return () => sheetHeight.removeListener(id);
@@ -973,6 +980,126 @@ export default function DriverMapScreen({ navigation, route }) {
     }
   }, [isNavigating]);
 
+  const refundWalletReservation = async (reservationId, resData) => {
+  const resRef  = doc(db, "reservations", reservationId);
+  const userRef = doc(db, "users", resData.driverId);
+  const lotRef  = doc(db, "parkingLots", resData.lotId);
+ 
+  await runTransaction(db, async (tx) => {
+    const resSnap  = await tx.get(resRef);
+    const userSnap = await tx.get(userRef);
+    const lotSnap  = await tx.get(lotRef);
+    if (!resSnap.exists() || !userSnap.exists() || !lotSnap.exists()) {
+      throw new Error("Réservation introuvable.");
+    }
+ 
+    const r = resSnap.data();
+    if (r.status !== "paid" || r.refunded === true) {
+      throw new Error("Cette réservation ne peut plus être annulée.");
+    }
+ 
+    const amount     = Number(r.amount);
+    const balance    = Number(userSnap.data().walletBalance || 0);
+    const newBalance = Number((balance + amount).toFixed(2));
+    const lot        = lotSnap.data();
+ 
+    tx.update(resRef, {
+      status: "cancelled",
+      refunded: true,
+      paymentLog: arrayUnion({
+        by: "driver", uid: resData.driverId, action: "cancelled", timestamp: Date.now(),
+      }),
+    });
+    tx.update(userRef, { walletBalance: newBalance, lastRefundReservationId: reservationId });
+    tx.set(doc(collection(db, "walletTransactions")), {
+      userId: resData.driverId,
+      type: "refund",
+      amount,
+      balanceBefore: balance,
+      balanceAfter: newBalance,
+      method: "wallet",
+      reservationId,
+      lotId: resData.lotId,
+      reason: "reservation_cancelled",
+      createdAt: serverTimestamp(),
+    });
+    tx.update(lotRef, {
+      available: (lot.available || 0) + 1,
+      reserved: Math.max((lot.reserved || 0) - 1, 0),
+      lastReservationId: reservationId,
+    });
+  });
+};
+ 
+
+ const handleArrived = async () => {
+  if (!activeReservationId) return;
+  try {
+    const resRef  = doc(db, "reservations", activeReservationId);
+    const resSnap = await getDoc(resRef);
+    if (!resSnap.exists()) return;
+    const resData = resSnap.data();
+ 
+    if (!resData.driverArrivedAt) {
+      await updateDoc(resRef, { driverArrivedAt: serverTimestamp() });
+    }
+ 
+    if (resData.guardId) {
+      try {
+        await sendNotification({
+          uid: resData.guardId,
+          title: "Conducteur arrivé 🚗",
+          message: `${driverName || t.driver} est arrivé au parking.`,
+          type: "reservation",
+        });
+      } catch (notifErr) {
+        console.error("sendNotification (arrived) error:", notifErr);
+      }
+    }
+ 
+    setArrivalInfo({
+      reservationId: activeReservationId,
+      guardId: resData.guardId || null,
+      lotName: resData.lotName || "",
+    });
+    setHasArrived(true);
+    setRatingStars(0);
+    setRatingVisible(true);
+  } catch (err) {
+    console.error("handleArrived error:", err?.code, err?.message);
+    Alert.alert(t.error, "Impossible de confirmer votre arrivée. Réessayez.");
+  }
+};
+ 
+
+const handleSubmitRating = async () => {
+  if (!arrivalInfo || ratingStars < 1) return;
+  const uid = auth.currentUser?.uid;
+  if (!uid || !arrivalInfo.guardId) { setRatingVisible(false); return; }
+ 
+  setRatingSending(true);
+  try {
+    await setDoc(doc(db, "ratings", `${arrivalInfo.reservationId}_${uid}`), {
+      reservationId: arrivalInfo.reservationId,
+      raterId: uid,
+      raterRole: "driver",
+      raterName: driverName || t.driver,
+      ratedUserId: arrivalInfo.guardId,
+      stars: ratingStars,
+      createdAt: serverTimestamp(),
+    });
+    setRatingVisible(false);
+    showToast(t.thanksForRating ?? "Merci pour votre avis !");
+  } catch (err) {
+    console.error("handleSubmitRating error:", err?.code, err?.message);
+    Alert.alert(t.error, "Impossible d'envoyer la note (déjà notée ?).");
+  } finally {
+    setRatingSending(false);
+  }
+};
+ 
+
+
   const handleCancelReservation = () => {
   if (!activeReservationId) return;
   Alert.alert(
@@ -987,9 +1114,13 @@ export default function DriverMapScreen({ navigation, route }) {
             const resSnap = await getDoc(doc(db, "reservations", activeReservationId));
             const resData = resSnap.exists() ? resSnap.data() : null;
 
-            await deleteDoc(doc(db, "reservations", activeReservationId));
+              if (resData?.paymentMethod === "wallet") {
+                 await refundWalletReservation(activeReservationId, resData);
+              } else {
+                 await deleteDoc(doc(db, "reservations", activeReservationId));
+              }
 
-            if (resData?.guardId) {
+              if (resData?.guardId) {
               try {
                 await sendNotification({
                   uid: resData.guardId,
@@ -1190,6 +1321,18 @@ export default function DriverMapScreen({ navigation, route }) {
         {/* NAV BOTTOM BUTTONS */}
         {isNavigating && hasReservation && lastTicket && (
           <View style={s.navBottomBtns}>
+            {activeReservationId && !hasArrived && (
+  <TouchableOpacity
+    style={[s.chatFloatBtn, { backgroundColor: "#2E7D32", borderColor: "#2E7D32" }]}
+    onPress={handleArrived}
+    accessibilityRole="button" accessibilityLabel={t.iArrived ?? "Je suis arrivé"}
+  >
+    <View style={s.actionBtnContent}>
+      <Ionicons name="checkmark-circle-outline" size={18} color="#fff" />
+      <Text style={[s.chatFloatBtnText, { color: "#fff" }]}>{t.iArrived ?? "Je suis arrivé"}</Text>
+    </View>
+  </TouchableOpacity>
+)}
             {activeReservationId && (
               <TouchableOpacity
                 style={[s.chatFloatBtn, { backgroundColor: T.bg, borderColor: ACCENT }]}
@@ -1318,6 +1461,44 @@ export default function DriverMapScreen({ navigation, route }) {
             </View>
           </View>
         </Modal>
+
+
+        <Modal visible={ratingVisible} animationType="fade" transparent onRequestClose={() => setRatingVisible(false)}>
+  <View style={[s.ticketOverlay, { backgroundColor: T.overlay }]}>
+    <View style={[s.ticketModal, { backgroundColor: T.ticketBg, padding: 24 }]}>
+      <Text style={{ color: T.text, fontSize: 18, fontWeight: "900", textAlign: "center", marginBottom: 6 }}>
+        {t.parkedWellTitle ?? "Vous êtes bien garé ?"}
+      </Text>
+      <Text style={{ color: T.textMuted, fontSize: 13, textAlign: "center", marginBottom: 18 }}>
+        {t.rateGuardSub ?? "Notez le service du gardien"}
+        {arrivalInfo?.lotName ? ` · ${arrivalInfo.lotName}` : ""}
+      </Text>
+ 
+      <View style={{ flexDirection: "row", justifyContent: "center", gap: 8, marginBottom: 22 }}>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <TouchableOpacity key={n} onPress={() => setRatingStars(n)} hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+            accessibilityRole="button" accessibilityLabel={`${n}`}>
+            <Ionicons name={n <= ratingStars ? "star" : "star-outline"} size={38} color="#f59e0b" />
+          </TouchableOpacity>
+        ))}
+      </View>
+ 
+      <TouchableOpacity
+        style={{ backgroundColor: ACCENT, borderRadius: 14, paddingVertical: 14, alignItems: "center", marginBottom: 10, opacity: ratingStars < 1 || ratingSending ? 0.4 : 1 }}
+        onPress={handleSubmitRating} disabled={ratingStars < 1 || ratingSending}
+      >
+        {ratingSending
+          ? <ActivityIndicator color={T.bg} />
+          : <Text style={{ color: T.bg, fontWeight: "900", fontSize: 14 }}>{t.send ?? "Envoyer"}</Text>}
+      </TouchableOpacity>
+ 
+      <TouchableOpacity style={{ paddingVertical: 10, alignItems: "center" }} onPress={() => setRatingVisible(false)} disabled={ratingSending}>
+        <Text style={{ color: T.textMuted, fontWeight: "700", fontSize: 13 }}>{t.later ?? "Plus tard"}</Text>
+      </TouchableOpacity>
+    </View>
+  </View>
+</Modal>
+ 
 
         {/* TICKET MODAL */}
         <Modal visible={ticketVisible} animationType="slide" transparent onRequestClose={() => setTicketVisible(false)}>

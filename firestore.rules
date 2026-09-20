@@ -10,10 +10,30 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'guard'
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.lotId == lotId;
     }
+
+    // A wallet refund: the user's balance may go UP only by exactly the amount of
+    // one paid wallet reservation, and only if that reservation is cancelled
+    // (refunded: true) in the same write. The reservation must be `paid` before,
+    // so the same reservation can never be refunded twice.
+    function refundOk(userId) {
+      let rid = request.resource.data.lastRefundReservationId;
+      let resPath = /databases/$(database)/documents/reservations/$(rid);
+      return get(resPath).data.driverId == userId
+        && get(resPath).data.status == 'paid'
+        && get(resPath).data.paymentMethod == 'wallet'
+        && get(resPath).data.get('refunded', false) == false
+        && getAfter(resPath).data.status == 'cancelled'
+        && getAfter(resPath).data.refunded == true
+        && math.abs(
+             request.resource.data.walletBalance
+             - (resource.data.walletBalance + get(resPath).data.amount)
+           ) < 0.011;
+    }
+
     match /waitlist/{docId} {
-      allow create: if request.resource.data.keys().hasAll(['name', 'email', 'role'])
+      allow create: if request.resource.data.keys().hasAll(['name', 'number', 'role'])
                     && request.resource.data.name is string
-                    && request.resource.data.email is string
+                    && (request.resource.data.number is string || request.resource.data.number is number)
                     && request.resource.data.role in ['driver', 'guard'];
       allow read, update, delete: if false;
     }
@@ -30,6 +50,8 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'isOnline', 'available', 'occupied', 'reserved', 'lastUpdated', 'lastReservationId'
         ]);
+
+      // A driver may touch the lot counters only as part of a reservation of their own.
       allow update: if request.auth != null
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'available', 'occupied', 'reserved', 'lastUpdated', 'lastReservationId'
@@ -38,23 +60,62 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId)).data.lotId == lotId
         && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId)).data.driverId == request.auth.uid
         && (
-          (request.resource.data.available == resource.data.available - 1
+          (
+            // New reservation: one spot taken, AND the reservation document must be
+            // created in this same write (it must not exist before). This stops a user
+            // from reusing an old reservation id to drain the lot's availability.
+            request.resource.data.available == resource.data.available - 1
             && request.resource.data.reserved == resource.data.reserved + 1
-            && request.resource.data.occupied == resource.data.occupied)
+            && request.resource.data.occupied == resource.data.occupied
+            && !exists(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId))
+            && existsAfter(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId))
+          )
           ||
-          (request.resource.data.available == resource.data.available
+          (
+            request.resource.data.available == resource.data.available
             && request.resource.data.reserved == resource.data.reserved - 1
-            && request.resource.data.occupied == resource.data.occupied + 1)
+            && request.resource.data.occupied == resource.data.occupied + 1
+          )
+          ||
+          (
+            // Spot given back because the reservation was cancelled in this same write.
+            request.resource.data.available == resource.data.available + 1
+            && request.resource.data.reserved == resource.data.reserved - 1
+            && request.resource.data.occupied == resource.data.occupied
+            && get(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId)).data.status in ['pending', 'paid']
+            && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId)).data.status == 'cancelled'
+          )
         );
       allow delete: if false;
     }
     match /reservations/{resId} {
       allow read: if request.auth != null
-        && (resource.data.driverId == request.auth.uid
+        && (resource == null
+          || resource.data.driverId == request.auth.uid
           || resource.data.guardId == request.auth.uid
           || isGuardForLot(resource.data.lotId));
+
+      // A driver can only create a reservation for themselves, addressed to the
+      // real owner of the lot, and cannot self-declare it "paid" unless the wallet
+      // balance really goes down by the amount in the same write.
       allow create: if request.auth != null
-        && request.resource.data.driverId == request.auth.uid;
+        && request.resource.data.driverId == request.auth.uid
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.guardId ==
+             get(/databases/$(database)/documents/parkingLots/$(request.resource.data.lotId)).data.ownerId
+        && (
+          (request.resource.data.paymentMethod == 'especes'
+            && request.resource.data.status == 'pending')
+          ||
+          (request.resource.data.paymentMethod == 'wallet'
+            && request.resource.data.status == 'paid'
+            && math.abs(
+                 getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance
+                 - (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance
+                    - request.resource.data.amount)
+               ) < 0.011)
+        );
 
       // Guard confirms a reservation when the customer has already paid or a
       // cash reservation is being validated by the lot owner.
@@ -79,26 +140,94 @@ service cloud.firestore {
         && resource.data.driverId == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
         && resource.data.status == request.resource.data.status;
+      // Driver cancels their own reservation (only status/paymentLog may change,
+      // so the client can never set `refunded` through this rule).
+      allow update: if request.auth != null
+        && resource.data.driverId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
+        && resource.data.status in ['pending', 'paid']
+        && request.resource.data.status == 'cancelled';
+
+      // Driver cancels a PAID wallet reservation and is refunded in the same write.
+      allow update: if request.auth != null
+        && resource.data.driverId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog', 'refunded'])
+        && resource.data.status == 'paid'
+        && resource.data.paymentMethod == 'wallet'
+        && resource.data.get('refunded', false) == false
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.refunded == true
+        && math.abs(
+             getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance
+             - (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance
+                + resource.data.amount)
+           ) < 0.011;
+
       allow delete: if request.auth != null
         && resource.data.driverId == request.auth.uid
         && resource.data.status == 'pending';
     }
     match /walletTransactions/{txnId} {
       allow read:   if request.auth != null && (request.auth.uid == resource.data.userId || isOwner());
-      allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
+
+      // Clients can only record a wallet PAYMENT that belongs to a reservation of
+      // their own created in the same write. Top-ups are written by the server
+      // (Admin SDK) and can never be created from the app.
+      allow create: if request.auth != null
+        && request.auth.uid == request.resource.data.userId
+        && request.resource.data.type == 'payment'
+        && request.resource.data.method == 'wallet'
+        && request.resource.data.amount is number
+        && request.resource.data.amount < 0
+        && request.resource.data.reservationId is string
+        && existsAfter(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId))
+        && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.driverId == request.auth.uid
+        && request.resource.data.amount ==
+             -getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.amount;
+
+      // Ledger line for a refund, tied to a reservation cancelled in the same write.
+      allow create: if request.auth != null
+        && request.auth.uid == request.resource.data.userId
+        && request.resource.data.type == 'refund'
+        && request.resource.data.method == 'wallet'
+        && request.resource.data.reservationId is string
+        && get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.driverId == request.auth.uid
+        && get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.status == 'paid'
+        && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.status == 'cancelled'
+        && request.resource.data.amount ==
+             get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.amount;
+
       allow update, delete: if false;
     }
     match /users/{userId} {
       allow read:  if request.auth != null && (request.auth.uid == userId || isOwner());
+
+      // New accounts start with no money and no lot. walletBalance can only be
+      // raised by the server; lotId is linked later through the update rule below.
       allow create: if request.auth != null
         && request.auth.uid == userId
-        && request.resource.data.role in ['driver', 'guard'];
+        && request.resource.data.role in ['driver', 'guard']
+        && (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0)
+        && (!('lotId' in request.resource.data)
+            || request.resource.data.lotId == null
+            || request.resource.data.lotId == '');
+
+      // Profile fields. lotId may only be set to a lot the user actually owns.
       allow update: if request.auth != null
         && request.auth.uid == userId
         && request.resource.data.role == resource.data.role
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'avatarId', 'avatar', 'expoPushToken', 'lotId'
-        ]);
+          'name', 'avatarId', 'avatar', 'expoPushToken', 'lotId', 'lang'
+        ])
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lotId'])
+          || (
+            request.resource.data.lotId is string
+            && get(/databases/$(database)/documents/parkingLots/$(request.resource.data.lotId)).data.ownerId == request.auth.uid
+          )
+        );
+
+      // Spending: the balance can only go down from the client.
       allow update: if request.auth != null
         && request.auth.uid == userId
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['walletBalance'])
@@ -106,6 +235,15 @@ service cloud.firestore {
         && resource.data.walletBalance is number
         && request.resource.data.walletBalance >= 0
         && request.resource.data.walletBalance <= resource.data.walletBalance;
+
+      // Refund: balance goes up by exactly one cancelled wallet reservation's amount.
+      allow update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['walletBalance', 'lastRefundReservationId'])
+        && request.resource.data.lastRefundReservationId is string
+        && request.resource.data.walletBalance is number
+        && resource.data.walletBalance is number
+        && refundOk(userId);
     }
 
     // publicProfiles/{uid} — a denormalized, readable-by-anyone-signed-in
