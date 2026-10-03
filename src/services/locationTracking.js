@@ -1,5 +1,4 @@
-// Invalidate asynchronous watch setup when navigation stops or the screen exits.
-// Expo may resolve watchPositionAsync after cleanup has already run.
+
 export function createLocationTracker(location) {
   const slots = new Map();
   let disposed = false;

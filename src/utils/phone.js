@@ -20,12 +20,11 @@ export const pseudoEmailCandidates = (phone) => {
     const national = canon.slice(3);
     digits.push("0" + national, national);
   }
-  digits.push(String(phone).replace(/[^0-9]/g, "")); // exactly as typed (old behavior)
+  digits.push(String(phone).replace(/[^0-9]/g, "")); 
   return [...new Set(digits)].map((d) => `${d}@parkiti.app`);
 };
 
-// Moroccan numbers must be 212 + a mobile/landline starting 5, 6 or 7 (9 digits).
-// Other countries: any plausible length (E.164 allows at most 15 digits).
+
 export const isValidPhone = (phone) => {
   const d = normalizePhoneDigits(phone);
   if (d.startsWith("212")) return /^212[5-7]\d{8}$/.test(d);

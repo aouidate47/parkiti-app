@@ -8,14 +8,14 @@ if (!admin.apps.length) {
 
 const db = admin.firestore();
 
-const REMINDER_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const REMINDER_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 
 /**
- * Scheduled every 10 minutes.
+ * Scheduled every 5 minutes.
  *
  * Finds guards who are on shift AND haven't touched
- * `lastSpotUpdateAt` within the last 10 minutes, then:
+ * `lastSpotUpdateAt` within the last 5 minutes, then:
  *   1. Sends them an Expo push notification (if they have a token).
  *   2. Writes a doc to `notifications` so it shows up in the
  *      in-app inbox (NotificationScreen.js), even without push.
@@ -23,14 +23,14 @@ const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
  * Guards who updated within the window simply won't match the
  * query, so they're skipped -- no extra "already reminded" flag
  * is needed. If they stay stale across multiple runs, they'll be
- * reminded again each run, which matches "every 10-min check".
+ * reminded again each run, which matches "every 5-min check".
  *
  * NOTE: requires a Firestore composite index on
  * guards(isOnShift ASC, lastSpotUpdateAt ASC). Firestore will
  * give you a direct console link to create it the first time
  * this function runs, if it doesn't exist yet.
  */
-exports.remindGuardsToUpdate = onSchedule('every 10 minutes', async (event) => {
+exports.remindGuardsToUpdate = onSchedule('every 5 minutes', async (event) => {
   const now = admin.firestore.Timestamp.now();
   const cutoff = admin.firestore.Timestamp.fromMillis(
     now.toMillis() - REMINDER_WINDOW_MS
@@ -85,7 +85,7 @@ async function remindOneGuard(guardDoc, now) {
       guardId,
       type: 'spot_update_reminder',
       title: 'Update your spot availability',
-      body: "It's been 10+ minutes since your last update. Tap to update now.",
+      body: "It's been 5+ minutes since your last update. Tap to update now.",
       createdAt: now,
       read: false,
     }),
@@ -114,7 +114,7 @@ async function sendExpoPush(pushToken, guardId) {
     to: pushToken,
     sound: 'default',
     title: 'Update your spot availability',
-    body: "It's been 10+ minutes since your last update. Tap to update now.",
+    body: "It's been 5+ minutes since your last update. Tap to update now.",
     data: { type: 'spot_update_reminder', guardId },
   };
 
