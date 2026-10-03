@@ -2,6 +2,7 @@
 //  NAVIGATION
 // ─────────────────────────────────────────────
 import React, { useState, useEffect } from "react";
+import { View, Text, TouchableOpacity } from "react-native";
 import { NavigationContainer }        from "@react-navigation/native";
 import { createStackNavigator }       from "@react-navigation/stack";
 import { onAuthStateChanged }         from "firebase/auth";
@@ -37,22 +38,53 @@ export default function AppNavigator() {
   const [profile,    setProfile]    = useState(null);
   const [authReady,  setAuthReady]  = useState(false);
   const [videoReady, setVideoReady] = useState(false);
+  const [profileError, setProfileError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
+    let active = true;
+    let requestId = 0;
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      if (currentUser) {
-        const snap = await getDoc(doc(db, "users", currentUser.uid));
-        const data = snap.data() ?? {};
-        setUser(currentUser);
-        setProfile({ ...data, uid: currentUser.uid });
-      } else {
-        setUser(null);
-        setProfile(null);
+      const currentRequest = ++requestId;
+      if (!active) return;
+      setAuthReady(false);
+      setProfileError(false);
+      setUser(null);
+      setProfile(null);
+      try {
+        if (currentUser) {
+          const snap = await getDoc(doc(db, "users", currentUser.uid));
+          if (!active || currentRequest !== requestId) return;
+          const data = snap.data() ?? {};
+          setUser(currentUser);
+          setProfile({ ...data, uid: currentUser.uid });
+        }
+      } catch (error) {
+        if (!active || currentRequest !== requestId) return;
+        setProfileError(true);
+      } finally {
+        if (active && currentRequest === requestId) setAuthReady(true);
       }
-      setAuthReady(true);
     });
-    return unsubscribe;
-  }, []);
+    return () => {
+      active = false;
+      requestId++;
+      unsubscribe();
+    };
+  }, [retryCount]);
+
+  if (profileError) {
+    return (
+      <View style={{ flex: 1, backgroundColor: "#161b22", alignItems: "center", justifyContent: "center", padding: 32 }}>
+        <Text style={{ color: "white", fontSize: 20, textAlign: "center", marginBottom: 20 }}>
+          Impossible de charger votre profil. Vérifiez votre connexion et réessayez.
+        </Text>
+        <TouchableOpacity accessibilityRole="button" onPress={() => { setProfileError(false); setAuthReady(false); setRetryCount((count) => count + 1); }} style={{ backgroundColor: "#C0F01F", padding: 16, borderRadius: 12 }}>
+          <Text style={{ color: "#161b22", fontWeight: "bold" }}>Réessayer</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   if (!authReady || !videoReady) {
     return <IntrologScreen onVideoEnd={() => setVideoReady(true)} />;

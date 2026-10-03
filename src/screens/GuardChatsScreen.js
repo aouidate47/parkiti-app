@@ -12,7 +12,7 @@ import {
 import { Swipeable } from "react-native-gesture-handler";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { collection, query, where, getDocs, getDoc, doc } from "firebase/firestore";
+import { collection, query, where, onSnapshot, getDoc, doc } from "firebase/firestore";
 import { db, auth } from "../config/firebase";
 import { useTheme, SHADOW } from "../config/theme";
 import { useLang, useT } from "../config/i18n";
@@ -22,7 +22,7 @@ const SUCCESS = "#47D77A";
 const PENDING = "#eab308";
 const DELETE_RED = "#dc2626";
 
-export default function GuardChatsContent({ profile, parentNavigation, onReservationCountChange }) {
+export default function GuardChatsContent({ profile, parentNavigation, onVisibleChatCountChange }) {
   const T = useTheme();
   const lang = useLang("fr");
   const t = useT(lang);
@@ -32,6 +32,7 @@ export default function GuardChatsContent({ profile, parentNavigation, onReserva
   const [hiddenIds,    setHiddenIds]    = useState([]);
   const [loading,      setLoading]      = useState(true);
   const [guardName,    setGuardName]    = useState(profile?.name || t.guard);
+  const [lotId,        setLotId]        = useState(profile?.lotId || null);
   const [selectMode,   setSelectMode]   = useState(false);
   const [selectedIds,  setSelectedIds]  = useState([]);
 
@@ -39,43 +40,63 @@ export default function GuardChatsContent({ profile, parentNavigation, onReserva
   const hiddenKey = `hiddenChats_${uid}`;
   const swipeRefs = useRef({});
 
+  // 1. One-time: load hidden-chats cache + resolve lotId/guardName
+  //    (these are per-user profile facts, not something that needs to be live).
   useEffect(() => {
-    const fetchData = async () => {
+    const loadProfileInfo = async () => {
       if (!uid) { setLoading(false); return; }
       try {
         const stored = await AsyncStorage.getItem(hiddenKey);
         if (stored) setHiddenIds(JSON.parse(stored));
       } catch (_) {}
 
-      const userSnap = await getDoc(doc(db, "users", uid));
-      const userData = userSnap.data() || {};
-      setGuardName(userData.name || t.guard);
-
-      const lotId = profile?.lotId || userData.lotId;
-      if (!lotId) { setLoading(false); return; }
+      if (lotId) return; // already have it from props
 
       try {
-        const q = query(
-          collection(db, "reservations"),
-          where("lotId", "==", lotId),
-          where("status", "in", ["pending", "confirmed", "paid"]),
-        );
-        const snap = await getDocs(q);
-        setReservations(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        const userSnap = await getDoc(doc(db, "users", uid));
+        const userData = userSnap.data() || {};
+        setGuardName(userData.name || t.guard);
+        setLotId(userData.lotId || null);
       } catch (e) {
-        console.error(e);
-      } finally {
-        setLoading(false);
+        console.error("GuardChatsContent profile fetch error:", e);
       }
     };
-    fetchData();
+    loadProfileInfo();
   }, [uid]);
+
+  // 2. Live: subscribe to reservations for this lot once lotId is known.
+  //    New reservations now appear immediately, no tab-switch needed.
+  useEffect(() => {
+    if (!lotId) { setLoading(false); return; }
+
+    const q = query(
+      collection(db, "reservations"),
+      where("lotId", "==", lotId),
+      where("status", "in", ["pending", "confirmed", "paid"]),
+    );
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setReservations(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        setLoading(false);
+      },
+      (error) => {
+        console.error("GuardChatsContent reservations subscription error:", error?.code, error?.message);
+        setLoading(false);
+      }
+    );
+
+    return () => unsub();
+  }, [lotId]);
 
   const visibleReservations = reservations.filter((r) => !hiddenIds.includes(r.id));
 
+  // Reports the count of currently-visible conversation threads —
+  // NOT unread messages (no per-message read state is tracked here).
   useEffect(() => {
-    onReservationCountChange?.(visibleReservations.length);
-  }, [visibleReservations.length, onReservationCountChange]);
+    onVisibleChatCountChange?.(visibleReservations.length);
+  }, [visibleReservations.length, onVisibleChatCountChange]);
 
   const persistHidden = async (updated) => {
     setHiddenIds(updated);

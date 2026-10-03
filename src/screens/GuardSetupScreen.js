@@ -268,32 +268,43 @@ export default function GuardSetupScreen({ navigation, route }) {
   };
 
   const saveToFirestore = async (pricing, cap) => {
-    setLoading(true);
+  setLoading(true);
+  try {
+    const lotId = `lot-${uid}`;
+
+    // 1. Create the parking lot FIRST — this is what the users/{uid}
+    //    update rule checks via get(parkingLots/$(lotId)).data.ownerId
+    await setDoc(doc(db, "parkingLots", lotId), {
+      name: lotName.trim(), occupied: 0, reserved: 0,
+      capacity: cap, available: cap,
+      zone: lotZone.trim() || "A",
+      openTime: openTime.trim(), closeTime: closeTime.trim(),
+      isOnline: true, ownerId: uid, ownerName: name || "",
+      latitude: markerCoords.latitude, longitude: markerCoords.longitude,
+      pricing, createdAt: new Date().toISOString(),
+    });
+
+    // 2. Now that the lot exists and ownerId == uid, this passes the rule
+    await updateDoc(doc(db, "users", uid), { lotId });
+
+    // 3. Denormalized public profile — independent of the above, order-safe
     try {
-      const lotId = `lot-${uid}`;
-      await updateDoc(doc(db, "users", uid), { lotId });
-      try {
-        await setPublicProfileLot(uid, lotId);
-      } catch (e) {
-        console.error("setPublicProfileLot error:", e);
-        // Non-fatal — lot setup still succeeds; ProfileInfoScreen's
-        // "reservations reçues" count just won't resolve until this is set.
-      }
-      await setDoc(doc(db, "parkingLots", lotId), {
-        name: lotName.trim(), occupied: 0, reserved: 0,
-        capacity: cap, available: cap,
-        zone: lotZone.trim() || "A",
-        openTime: openTime.trim(), closeTime: closeTime.trim(),
-        isOnline: true, ownerId: uid, ownerName: name || "",
-        latitude: markerCoords.latitude, longitude: markerCoords.longitude,
-        pricing, createdAt: new Date().toISOString(),
-      });
-      navigation.replace("GuardDashboard", {
-        profile: { role: "guard", name, phone, lotId, uid }, uid,
-      });
-    } catch (_) { Alert.alert("Erreur", "Impossible de sauvegarder. Réessayez."); }
-    finally { setLoading(false); }
-  };
+      await setPublicProfileLot(uid, lotId);
+    } catch (e) {
+      console.error("setPublicProfileLot error:", e);
+      // Non-fatal — lot setup still succeeds; ProfileInfoScreen's
+      // "reservations reçues" count just won't resolve until this is set.
+    }
+
+    navigation.replace("GuardDashboard", {
+      profile: { role: "guard", name, phone, lotId, uid }, uid,
+    });
+  } catch (_) {
+    Alert.alert("Erreur", "Impossible de sauvegarder. Réessayez.");
+  } finally {
+    setLoading(false);
+  }
+};
 
   // ── Guard: terms not accepted yet ──
   if (!termsAccepted) {

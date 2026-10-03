@@ -12,7 +12,7 @@ import {
   TouchableOpacity,
   ActivityIndicator,
 } from "react-native";
-import { collection, query, where, orderBy, getDocs } from "firebase/firestore";
+import { collection, query, where, orderBy, getDocs, onSnapshot } from "firebase/firestore";
 import { db, auth } from "../config/firebase";
 import { SHADOW, useTheme } from "../config/theme";
 import { useLang, useT } from "../config/i18n";
@@ -21,6 +21,9 @@ const STATUS_COLORS = {
   pending:   "#eab308",
   confirmed: "#16a34a",
   cancelled: "#dc2626",
+  paid: "#16a34a",
+  awaiting_driver_confirmation: "#3b82f6",
+  disputed: "#dc2626",
 };
 
 export default function RequestDriverHistoryScreen({ navigation }) {
@@ -35,30 +38,24 @@ export default function RequestDriverHistoryScreen({ navigation }) {
     pending:   t.statusPending,
     confirmed: t.statusConfirmed,
     cancelled: t.statusCancelled,
+    paid: t.statusPaid ?? "Payé",
+    awaiting_driver_confirmation: t.statusAwaitingConfirmation ?? "En attente de confirmation",
+    disputed: t.statusDisputed ?? "Litige",
   };
 
   const uid = auth.currentUser?.uid;
 
   useEffect(() => {
-    const fetchHistory = async () => {
-      try {
-        if (!uid) { setLoading(false); return; }
-
-        const q = query(
-          collection(db, "reservations"),
-          where("driverId", "==", uid),
-        );
-        const snap = await getDocs(q);
-        setReservations(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      } catch (e) {
-        console.error("Driver history error:", e);
-        setReservations([]);
-      }
-       finally {
+    if (!uid) { setLoading(false); return; }
+    setLoading(true);
+    return onSnapshot(query(collection(db, "reservations"), where("driverId", "==", uid)),
+      (snapshot) => {
+        setReservations(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)));
         setLoading(false);
-      }
-    };
-    fetchHistory();
+      },
+      (error) => { console.error("History error:", error); setLoading(false); });
+
   }, [uid]);
 
   if (loading) {

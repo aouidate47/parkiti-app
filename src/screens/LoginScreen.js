@@ -26,9 +26,9 @@ import {
   TouchableWithoutFeedback,
   Image,
 } from "react-native";
-import { loginUser, getUserProfile } from "../services/auth";
+import { loginUser, getUserProfile, logoutUser } from "../services/auth";
 import { SHADOW, useTheme } from "../config/theme";
-import { isValidPhone, pseudoEmailFromPhone } from "../utils/phone";
+import { isValidPhone, pseudoEmailCandidates } from "../utils/phone";
 
 export default function LoginScreen({ navigation }) {
   const [phone, setPhone] = useState("");
@@ -49,12 +49,33 @@ export default function LoginScreen({ navigation }) {
     }
     setLoading(true);
     try {
-      const firebaseEmail = pseudoEmailFromPhone(phone);
-      const user = await loginUser(firebaseEmail, password);
+      const WRONG_ACCOUNT = ["auth/invalid-credential", "auth/user-not-found", "auth/wrong-password", "auth/invalid-email"];
+let user = null;
+let lastErr = null;
+for (const email of pseudoEmailCandidates(phone)) {
+  try {
+    user = await loginUser(email, password);
+    break;
+  } catch (e) {
+    lastErr = e;
+    if (!WRONG_ACCOUNT.includes(e.code)) break; // lockout, network, throttling: stop trying
+  }
+}
+if (!user) throw lastErr;
       const profile = await getUserProfile(user.uid);
 
       if (!profile) {
         Alert.alert("Erreur", "Profil utilisateur introuvable.");
+        return;
+      }
+      const restUntil = profile.suspendedUntil?.toMillis?.() ?? 0;
+      
+      if (restUntil > Date.now()) {
+        await logoutUser();
+        Alert.alert(
+          "Compte en repos",
+          `Votre compte est en pause jusqu'au ${new Date(restUntil).toLocaleString("fr-FR")}.`
+        );
         return;
       }
 

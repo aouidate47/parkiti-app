@@ -16,6 +16,7 @@ exports.onReservationCancelled = onDocumentUpdated(
     if (!before || !after || !reservationRef) return null;
     if (before.status === "cancelled" || after.status !== "cancelled") return null;
     if (after.paymentMethod !== "wallet") return null;
+    if (before.status !== "paid") return null;
 
     const { driverId, amount, lotId } = after;
     if (!driverId || typeof amount !== "number" || amount <= 0) {

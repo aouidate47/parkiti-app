@@ -16,6 +16,7 @@ import {
   query,
   where,
   runTransaction,
+  arrayUnion,
 } from "firebase/firestore";
 import { auth, db } from "../config/firebase";
 
@@ -107,27 +108,42 @@ export const getParkingLot = async (lotId) => {
 
 export const updateSpotCount = async (lotId, delta) => {
   const ref = doc(db, "parkingLots", lotId);
-  const snap = await getDoc(ref);
+  return runTransaction(db, async (transaction) => {
+  const snap = await transaction.get(ref);
   if (!snap.exists()) return;
 
   const data = snap.data();
-  const newAvailable = Math.min(Math.max((data.available || 0) + delta, 0), data.capacity);
+  const newAvailable = Math.min(Math.max((data.available || 0) + delta, 0), Math.max(data.capacity - (data.reserved || 0), 0));
   const newOccupied = Math.max(data.capacity - newAvailable - (data.reserved || 0), 0);
 
-  await updateDoc(ref, {
+  transaction.update(ref, {
     available: newAvailable,
     occupied: newOccupied,
     lastUpdated: serverTimestamp(),
   });
+  });
 };
 
 // ── RESERVATIONS ──────────────────────────────
+
+// Persist the inbox event with its state change, so a notification failure cannot
+// make a committed reservation look unsuccessful and invite a duplicate retry.
+const notifyInTransaction = (transaction, reservationId, uid, title, message) => {
+  if (!uid) return;
+  transaction.set(doc(collection(db, "notifications")), {
+    uid, title, message, reservationId, type: "reservation", read: false,
+    createdAt: serverTimestamp(),
+  });
+};
 
 export const createReservation = async ({
   lotId, driverId, driverName, lotName, spotNumber,
   amount, parkingCost, reservationFee, estimatedArrival, paymentMethod,
   ticketCode, guardId, duration, durationMinutes, status, time,
 }) => {
+  if (auth.currentUser?.uid !== driverId) throw new Error("Connexion requise.");
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Montant invalide.");
+  if (!["wallet", "especes"].includes(paymentMethod)) throw new Error("Paiement non pris en charge.");
   const reservationRef = doc(collection(db, "reservations"));
   await runTransaction(db, async (transaction) => {
     const lotRef = doc(db, "parkingLots", lotId);
@@ -138,6 +154,8 @@ export const createReservation = async ({
     const userSnap = paymentMethod === "wallet" ? await transaction.get(userRef) : null;
 
     const data = lotSnap.data();
+    if (data.isOnline === false) throw new Error("Ce parking est fermé.");
+    if (!data.ownerId) throw new Error("Gardien introuvable.");
     if ((data.available || 0) <= 0) throw new Error("No spots available");
     if (paymentMethod === "wallet") {
       const balance = Number(userSnap?.data()?.walletBalance || 0);
@@ -149,8 +167,8 @@ export const createReservation = async ({
       amount, parkingCost: parkingCost ?? null, reservationFee: reservationFee ?? null,
       estimatedArrival, paymentMethod, duration, durationMinutes: durationMinutes ?? null,
       ticketCode: ticketCode || null,
-      guardId: guardId || null,
-      status: status || "pending",
+      guardId: data.ownerId,
+      status: paymentMethod === "wallet" ? "paid" : "pending",
       time: time || null,
       createdAt: serverTimestamp(),
       expiresAt: new Date(Date.now() + 30 * 60 * 1000),
@@ -176,61 +194,98 @@ export const createReservation = async ({
         createdAt: serverTimestamp(),
       });
     }
+    notifyInTransaction(transaction, reservationRef.id, driverId, "Réservation créée 🎫", `Votre place au ${lotName} est réservée.`);
+    notifyInTransaction(transaction, reservationRef.id, data.ownerId, "Nouveau conducteur 🚗", `${driverName} a réservé une place dans votre lot.`);
   });
-
-  // ── Notify driver
-  await sendNotification({
-    uid: driverId,
-    title: "Réservation créée 🎫",
-    message: `Votre place au ${lotName} est réservée. Présentez votre ticket à l'arrivée.`,
-    type: "reservation",
-  });
-
-  if (guardId) {
-    await sendNotification({
-      uid: guardId,
-      title: "Nouveau conducteur 🚗",
-      message: `${driverName} a réservé une place dans votre lot.`,
-      type: "arrival",
-    });
-  }
 
   return reservationRef.id;
 };
 
 // Guard confirms a reservation
-export const confirmReservation = async (reservationId, { driverId, lotName, lotId } = {}) => {
+export const confirmReservation = async (reservationId) => {
   const ref = doc(db, "reservations", reservationId);
-  await updateDoc(ref, { status: "confirmed" });
-
-  if (lotId) {
-    const lotRef = doc(db, "parkingLots", lotId);
-    const lotSnap = await getDoc(lotRef);
-    if (lotSnap.exists()) {
-      const data = lotSnap.data();
-      await updateDoc(lotRef, {
-        reserved: Math.max((data.reserved || 0) - 1, 0),
-        occupied: (data.occupied || 0) + 1,
-      });
-    }
-  }
-
-  if (driverId) {
-    await sendNotification({
-      uid: driverId,
-      title: "Place confirmée ✅",
-      message: `Le gardien a confirmé votre arrivée au ${lotName}.`,
-      type: "reservation",
+  return runTransaction(db, async (transaction) => {
+    const snap = await transaction.get(ref);
+    if (!snap.exists()) throw new Error("Réservation introuvable.");
+    const reservation = snap.data();
+    if (reservation.guardId !== auth.currentUser?.uid) throw new Error("Gardien non autorisé.");
+    if (reservation.status === "confirmed") return { id: snap.id, ...reservation };
+    if (reservation.status !== "paid") throw new Error("Le paiement doit être confirmé avant l'arrivée.");
+    if (reservation.expiresAt?.toMillis?.() <= Date.now()) throw new Error("Le délai d'arrivée est dépassé. Annulez la réservation pour libérer la place.");
+    const lotRef = doc(db, "parkingLots", reservation.lotId);
+    const lotSnap = await transaction.get(lotRef);
+    if (!lotSnap.exists()) throw new Error("Parking introuvable.");
+    const lot = lotSnap.data();
+    if (Number(lot.reserved) < 1) throw new Error("Compteurs du parking incohérents.");
+    transaction.update(ref, { status: "confirmed" });
+    transaction.update(lotRef, {
+      reserved: Number(lot.reserved) - 1,
+      occupied: Number(lot.occupied || 0) + 1,
+      lastReservationId: reservationId,
     });
-  }
+    notifyInTransaction(transaction, reservationId, reservation.driverId, "Place confirmée ✅", `Le gardien a confirmé votre arrivée au ${reservation.lotName}.`);
+    return { id: snap.id, ...reservation, status: "confirmed" };
+  });
 };
 
-// Get pending reservations for a parking lot (real-time)
+
+export const requestCashPaymentConfirmation = async (reservationId) => {
+  const ref = doc(db, "reservations", reservationId);
+  return runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Réservation introuvable.");
+    const r = snap.data();
+    if (r.guardId !== auth.currentUser?.uid || r.paymentMethod !== "especes" || r.status !== "pending") throw new Error("Confirmation non autorisée.");
+    tx.update(ref, {status:"awaiting_driver_confirmation",paymentLog:arrayUnion({by:"guard",uid:r.guardId,action:"marked_paid",timestamp:Date.now()})});
+    notifyInTransaction(tx, reservationId, r.driverId, "Confirmez le paiement", "Le gardien a indiqué avoir reçu le paiement. Confirmez ou signalez un problème.");
+  });
+};
+
+export const disputeCashPayment = async (reservationId) => {
+  const ref = doc(db, "reservations", reservationId);
+  return runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Réservation introuvable.");
+    const r = snap.data();
+    if (r.driverId !== auth.currentUser?.uid || r.paymentMethod !== "especes" || r.status !== "awaiting_driver_confirmation") throw new Error("Contestation non autorisée.");
+    tx.update(ref, {status:"disputed",paymentLog:arrayUnion({by:"driver",uid:r.driverId,action:"disputed",timestamp:Date.now()})});
+    notifyInTransaction(tx, reservationId, r.guardId, "Paiement contesté", "Le conducteur a signalé un problème avec le paiement.");
+  });
+};
+
+export const confirmCashPayment = async (reservationId) => {
+  const resRef = doc(db, "reservations", reservationId);
+  return runTransaction(db, async (transaction) => {
+    const resSnap = await transaction.get(resRef);
+    if (!resSnap.exists()) throw new Error("Réservation introuvable.");
+    const resData = resSnap.data();
+
+    if (resData.driverId !== auth.currentUser?.uid || resData.paymentMethod !== "especes") throw new Error("Confirmation non autorisée.");
+
+    if (resData.status !== "awaiting_driver_confirmation") {
+      throw new Error("Cette réservation n'est plus en attente de confirmation.");
+    }
+
+    transaction.update(resRef, {
+      status: "paid",
+      paymentLog: arrayUnion({
+        by: "driver",
+        uid: resData.driverId,
+        action: "confirmed",
+        timestamp: Date.now(),
+      }),
+    });
+    notifyInTransaction(transaction, reservationId, resData.guardId, "Paiement confirmé", "Le conducteur a confirmé le paiement. Vous pouvez valider son arrivée.");
+
+    return resData;
+  });
+};
+
 export const subscribeToPendingReservations = (lotId, callback) => {
   const q = query(
     collection(db, "reservations"),
     where("lotId", "==", lotId),
-    where("status", "in", ["pending", "paid"])
+    where("status", "in", ["pending", "paid", "awaiting_driver_confirmation"])
   );
   return onSnapshot(q, (snapshot) => {
     const reservations = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -247,39 +302,54 @@ export const updateParkingStatus = async (lotId, isOnline) => {
 };
 
 export const validateTicketCode = async (ticketCode) => {
+  const guardUid = auth.currentUser?.uid;
+  if (!guardUid) return null;
   const q = query(
     collection(db, "reservations"),
     where("ticketCode", "==", ticketCode),
-    where("status", "in", ["pending", "paid"])
+    where("guardId", "==", guardUid),
+    where("status", "==", "paid")
   );
   const snapshot = await getDocs(q);
   if (snapshot.empty) return null;
   const docSnap = snapshot.docs[0];
-  const guardUid = auth.currentUser?.uid;
-  if (!guardUid) return null;
+  return confirmReservation(docSnap.id);
+};
 
-  return runTransaction(db, async (transaction) => {
-    const reservationSnap = await transaction.get(docSnap.ref);
-    if (!reservationSnap.exists()) return null;
-    const data = reservationSnap.data();
-    if (data.guardId !== guardUid || !["pending", "paid"].includes(data.status)) return null;
-    if (data.expiresAt?.toMillis && data.expiresAt.toMillis() <= Date.now()) return null;
-
-    const lotRef = doc(db, "parkingLots", data.lotId);
-    const lotSnap = await transaction.get(lotRef);
-    if (!lotSnap.exists()) return null;
-    const lotData = lotSnap.data();
-    const reserved = Math.max(Number(lotData.reserved || 0) - 1, 0);
-    const occupied = Number(lotData.occupied || 0) + 1;
-
-    transaction.update(reservationSnap.ref, { status: "confirmed" });
-    transaction.update(lotRef, {
-      reserved,
-      occupied,
-      lastReservationId: reservationSnap.id,
-    });
-
-    return { id: reservationSnap.id, ...data, status: "confirmed" };
+// A cancellation releases exactly one held space and preserves the history.
+// Drivers refund their own wallets atomically; a guard cancellation is refunded
+// by the existing server trigger, since guards cannot read a driver's balance.
+export const cancelReservation = async (reservationId) => {
+  const ref = doc(db, "reservations", reservationId);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Réservation introuvable.");
+    const r = snap.data();
+    const uid = auth.currentUser?.uid;
+    const isDriver = r.driverId === uid;
+    if (!isDriver && r.guardId !== uid) throw new Error("Annulation non autorisée.");
+    if (r.status === "cancelled") return;
+    if (!["pending", "paid"].includes(r.status)) throw new Error("Cette réservation ne peut plus être annulée.");
+    const lotRef = doc(db, "parkingLots", r.lotId);
+    const lotSnap = await tx.get(lotRef);
+    if (!lotSnap.exists()) throw new Error("Parking introuvable.");
+    const refund = isDriver && r.paymentMethod === "wallet" && r.status === "paid" && !r.refunded;
+    const userRef = doc(db, "users", r.driverId);
+    const userSnap = refund ? await tx.get(userRef) : null;
+    const lot = lotSnap.data();
+    if (Number(lot.reserved) < 1) throw new Error("Compteurs du parking incohérents.");
+    const updates = { status: "cancelled", paymentLog: arrayUnion({by: isDriver ? "driver" : "guard", uid, action: "cancelled", timestamp: Date.now()}) };
+    if (refund) {
+      if (!userSnap.exists() || !Number.isFinite(r.amount) || r.amount <= 0) throw new Error("Remboursement impossible.");
+      const balance = Number(userSnap.data().walletBalance || 0);
+      const newBalance = Number((balance + r.amount).toFixed(2));
+      updates.refunded = true;
+      tx.update(userRef, {walletBalance: newBalance, lastRefundReservationId: reservationId});
+      tx.set(doc(collection(db, "walletTransactions")), {userId:r.driverId,type:"refund",amount:r.amount,balanceBefore:balance,balanceAfter:newBalance,method:"wallet",reservationId,lotId:r.lotId,createdAt:serverTimestamp()});
+    }
+    tx.update(ref, updates);
+    tx.update(lotRef, {available:Number(lot.available || 0)+1,reserved:Number(lot.reserved)-1,lastReservationId:reservationId});
+    notifyInTransaction(tx, reservationId, isDriver ? r.guardId : r.driverId, "Réservation annulée", `${r.lotName} : la réservation a été annulée.${!isDriver && r.paymentMethod === "wallet" ? " Remboursement en cours." : ""}`);
   });
 };
 

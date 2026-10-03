@@ -1,6 +1,9 @@
 import React, { useEffect } from "react";
 import { StatusBar } from "expo-status-bar";
 import * as Notifications from "expo-notifications";
+import { isRunningInExpoGo } from "expo";
+import * as Device from "expo-device";
+import appConfig from "./app.json";
 import { useFonts, Fredoka_500Medium, Fredoka_700Bold } from "@expo-google-fonts/fredoka";
 import { ArchivoBlack_400Regular } from "@expo-google-fonts/archivo-black";
 import { Anton_400Regular } from "@expo-google-fonts/anton";
@@ -15,7 +18,8 @@ import { saveExpoPushToken } from "./src/services/auth";
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowAlert: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
     shouldPlaySound: true,
     shouldSetBadge: false,
   }),
@@ -32,7 +36,7 @@ if (Platform.OS === "android") {
 SplashScreen.preventAutoHideAsync();
 
 export default function App() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     Fredoka_500Medium,
     Fredoka_700Bold,
     ArchivoBlack_400Regular,
@@ -40,19 +44,25 @@ export default function App() {
   });
 
   useEffect(() => {
-    if (fontsLoaded) SplashScreen.hideAsync();
-  }, [fontsLoaded]);
+    if (fontsLoaded || fontError) SplashScreen.hideAsync();
+  }, [fontsLoaded, fontError]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (!currentUser) return;
+      if (!Device.isDevice || (Platform.OS === "android" && isRunningInExpoGo())) return;
 
       try {
+        if (Platform.OS === "android") {
+          await Notifications.setNotificationChannelAsync("default", {
+            name: "Réservations", importance: Notifications.AndroidImportance.HIGH,
+          });
+        }
         const { status } = await Notifications.requestPermissionsAsync();
         if (status !== "granted") return;
 
-        const token = (await Notifications.getExpoPushTokenAsync()).data;
-        if (token) {
+        const token = (await Notifications.getExpoPushTokenAsync({ projectId: appConfig.expo.extra.eas.projectId })).data;
+        if (token && auth.currentUser?.uid === currentUser.uid) {
           await saveExpoPushToken(currentUser.uid, token);
         }
       } catch (e) {
@@ -63,7 +73,7 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  if (!fontsLoaded) return null;
+  if (!fontsLoaded && !fontError) return null;
 
   return (
     <LangProvider defaultLang="fr">

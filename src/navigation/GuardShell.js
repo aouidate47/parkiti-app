@@ -94,8 +94,11 @@ export default function GuardShell({ navigation, route }) {
 
   const T = useTheme();
 
-  // ── Reservation badge count ────────────────────────────────
-  const [reservationCount, setReservationCount] = useState(0);
+  // ── FIX: separate counters — one per screen, so GuardDashboardContent's
+  // pending-reservations count and GuardChatsContent's unread-chats count
+  // no longer fight over one shared setter. ────────────────────
+  const [pendingReservationCount, setPendingReservationCount] = useState(0);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   // ── Tab press handler ──────────────────────────────────────
   const handleTabPress = useCallback((tabId) => {
@@ -126,7 +129,7 @@ export default function GuardShell({ navigation, route }) {
             profile={profile}
             parentNavigation={navigation}
             lastScanResult={lastScanResult}
-            onReservationCountChange={setReservationCount}
+            onReservationCountChange={setPendingReservationCount}
           />
         </View>
 
@@ -135,7 +138,7 @@ export default function GuardShell({ navigation, route }) {
           <GuardChatsContent
             profile={profile}
             parentNavigation={navigation}
-            onReservationCountChange={setReservationCount}
+            onVisibleChatCountChange={setUnreadChatCount}
           />
         </View>
 
@@ -152,7 +155,8 @@ export default function GuardShell({ navigation, route }) {
       {/* ── Locked nav bar — rendered once, never unmounts ──── */}
       <BottomNavBar
         activeTab={activeTab}
-        reservationCount={reservationCount}
+        reservationCount={pendingReservationCount}
+        chatCount={unreadChatCount}
         onTabPress={handleTabPress}
       />
 

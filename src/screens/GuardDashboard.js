@@ -12,10 +12,12 @@ import {
 } from "react-native";
 import { doc, onSnapshot, updateDoc, arrayUnion, setDoc, serverTimestamp } from "firebase/firestore";
 import { db, auth } from "../config/firebase";
+import { signOut } from "firebase/auth";
 import {
   updateSpotCount, subscribeToPendingReservations,
   getParkingLot, updateParkingStatus,
   subscribeToUserNotifications, markNotificationRead,
+  requestCashPaymentConfirmation,
 } from "../services/firestore";
 import { useTheme, SHADOW } from "../config/theme";
 import { useT, useLang } from "../config/i18n";
@@ -236,16 +238,13 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
   const occupied   = Math.max(totalSpots - free - reserved, 0);
 
   const lotId = profile?.lotId;
-    const pendingCash = reservations.filter(
+  const pendingCash = reservations.filter(
     (r) => r.paymentMethod === "especes" && r.status === "pending"
   );
 
   const handleConfirmCashReceived = async (reservationId) => {
     try {
-      await updateDoc(doc(db, "reservations", reservationId), {
-        status: "awaiting_driver_confirmation",
-        paymentLog: arrayUnion({ by: "guard", uid, action: "marked_paid", timestamp: Date.now() }),
-      });
+      await requestCashPaymentConfirmation(reservationId);
     } catch (e) {
       Alert.alert(t.error, "Impossible de confirmer le paiement.");
     }
@@ -253,43 +252,42 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
 
   // ── Presence heartbeat — lets the dashboard know the guard app is open ──
   useEffect(() => {
-    if (!uid) return;
-    let interval;
+  if (!uid || !lotId) return;   // ← guard: skip entirely until lotId is real
+  let interval;
 
-    const writeHeartbeat = async () => {
-      console.log('heartbeat uid:', uid, 'lotId:', lotId);
-      try {
-        await setDoc(
-          doc(db, "guardPresence", uid),
-          { lastSeen: serverTimestamp(), lotId },
-          { merge: true }
-        );
-      } catch (e) {
-        console.error("guardPresence heartbeat failed:", e);
-      }
-    };
+  const writeHeartbeat = async () => {
+    try {
+      await setDoc(
+        doc(db, "guardPresence", uid),
+        { lastSeen: serverTimestamp(), lotId },
+        { merge: true }
+      );
+    } catch (e) {
+      console.error("guardPresence heartbeat failed:", e);
+    }
+  };
 
-    const startHeartbeat = () => {
-      writeHeartbeat();
-      interval = setInterval(writeHeartbeat, 60000); 
-    };
+  const startHeartbeat = () => {
+    writeHeartbeat();
+    interval = setInterval(writeHeartbeat, 60000);
+  };
 
-    const stopHeartbeat = () => {
-      if (interval) clearInterval(interval);
-    };
+  const stopHeartbeat = () => {
+    if (interval) clearInterval(interval);
+  };
 
-    const sub = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") startHeartbeat();
-      else stopHeartbeat();
-    });
+  const sub = AppState.addEventListener("change", (nextState) => {
+    if (nextState === "active") startHeartbeat();
+    else stopHeartbeat();
+  });
 
-    startHeartbeat(); 
+  startHeartbeat();
 
-    return () => {
-      stopHeartbeat();
-      sub.remove();
-    };
-  }, [uid, lotId]);
+  return () => {
+    stopHeartbeat();
+    sub.remove();
+  };
+}, [uid, lotId]);
 
   useEffect(() => {
     if (!lot) return;
@@ -344,8 +342,14 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
     return () => unsub();
   }, [lotId]);
 
+  // ── FIX: only count reservations that actually need guard action.
+  // subscribeToPendingReservations now also returns "paid" and
+  // "awaiting_driver_confirmation" reservations (needed so they don't
+  // disappear from the lists mid-flow), but those are waiting on the
+  // DRIVER, not the guard — they shouldn't inflate the guard's badge.
   useEffect(() => {
-    onReservationCountChange?.(reservations.length);
+    const actionable = reservations.filter((r) => r.status === "pending").length;
+    onReservationCountChange?.(actionable);
   }, [reservations, onReservationCountChange]);
 
   const handleAction = async (actionType) => {
@@ -388,6 +392,29 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
       ]
     );
   };
+
+  // ── Rest / disabled check — signs the guard out as soon as the owner pauses the account ──
+useEffect(() => {
+  if (!uid) return;
+  let handled = false;
+  const unsub = onSnapshot(
+    doc(db, "users", uid),
+    async (snap) => {
+      const data = snap.data();
+      const until = data?.suspendedUntil?.toMillis?.() ?? 0;
+      const onRest = until > Date.now();
+      if (handled || !(onRest || data?.disabled)) return;
+      handled = true;
+      const msg = onRest
+        ? `Votre compte est en pause jusqu'au ${new Date(until).toLocaleString()}.`
+        : "Votre compte est désactivé.";
+      try { await signOut(auth); } catch (e) { console.error("signOut failed:", e); }
+      Alert.alert("Compte en repos", msg);
+    },
+    (error) => console.error("user doc listener error:", error?.code, error?.message)
+  );
+  return () => unsub();
+}, [uid]);
 
   // early returns come AFTER all hooks
   if (!lotId) {
@@ -489,13 +516,13 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
         {/* pass reserved so SmartParkingGrid uses the correct occupied count */}
         <SmartParkingGrid totalSpots={totalSpots} free={free} reserved={reserved} t={t} T={T} />
    
-                 {pendingCash.length > 0 && (
+        {pendingCash.length > 0 && (
           <View style={{ marginBottom: 20 }}>
             <Text style={styles.pageTitle}>Paiements en espèces à confirmer</Text>
             {pendingCash.map((r) => (
               <View key={r.id} style={[styles.statTile, { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 10 }]}>
                 <View>
-                  <Text style={{ color: T.text, fontWeight: "800" }}>{r.driverName} · S-{r.spotNumber}</Text>
+                  <Text style={{ color: T.text, fontWeight: "800" }}>{r.driverName}{r.spotNumber ? ` · S-${r.spotNumber}` : ""}</Text>
                   <Text style={{ color: T.textMuted, fontSize: 12 }}>{r.amount} DH</Text>
                 </View>
                 <TouchableOpacity

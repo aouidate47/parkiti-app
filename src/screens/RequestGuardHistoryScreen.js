@@ -11,16 +11,19 @@ import {
   TouchableOpacity, ActivityIndicator, Alert,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { collection, query, where, getDocs, getDoc, doc } from "firebase/firestore";
+import { collection, query, where, getDocs, getDoc, doc, onSnapshot } from "firebase/firestore";
 import { db, auth } from "../config/firebase";
-import { subscribeToPendingReservations, confirmReservation } from "../services/firestore";
+import { subscribeToPendingReservations, confirmReservation, cancelReservation } from "../services/firestore";
 import { SHADOW, useTheme } from "../config/theme";
 import { useLang, useT } from "../config/i18n";
 
 const STATUS_COLORS = {
-  pending:   "#eab308",
-  confirmed: "#16a34a",
-  cancelled: "#dc2626",
+  pending:                      "#eab308",
+  awaiting_driver_confirmation: "#3b82f6",
+  paid:                         "#16a34a",
+  confirmed:                    "#16a34a",
+  disputed:                     "#dc2626",
+  cancelled:                    "#dc2626",
 };
 
 const getPaymentIcon = (method) => {
@@ -45,10 +48,13 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
   const [confirmingId,    setConfirmingId]    = useState(null);
 
   const statusLabels = {
-    pending:   t.statusPending,
-    confirmed: t.statusConfirmed,
-    cancelled: t.statusCancelled,
-  };
+  pending:                      t.statusPending,
+  awaiting_driver_confirmation: t.statusAwaitingConfirmation ?? "En attente du conducteur",
+  paid:                         t.statusPaid ?? "Payé",
+  confirmed:                    t.statusConfirmed,
+  disputed:                     t.statusDisputed ?? "Litige",
+  cancelled:                    t.statusCancelled,
+};
 
   const uid = auth.currentUser?.uid;
 
@@ -57,9 +63,12 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
     if (lotId) { setLoading(false); return; }
     const fetchLotId = async () => {
       if (!uid) { setLoading(false); return; }
-      const snap = await getDoc(doc(db, "users", uid));
-      setLotId(snap.data()?.lotId || null);
-      setGuardName(snap.data()?.name || t.guard);
+      try {
+        const snap = await getDoc(doc(db, "users", uid));
+        setLotId(snap.data()?.lotId || null);
+        setGuardName(snap.data()?.name || t.guard);
+      } catch (error) { console.error("Guard profile error:", error); }
+      finally { setLoading(false); }
     };
     fetchLotId();
   }, [uid, lotId, t.guard]);
@@ -67,23 +76,15 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
   // 2. Once lotId is known, fetch full history
   useEffect(() => {
     if (!lotId) { setLoading(false); return; }
-
-    const fetchHistory = async () => {
-      try {
-        const q = query(
-          collection(db, "reservations"),
-          where("lotId", "==", lotId),
-        );
-        const snap = await getDocs(q);
-        setReservations(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      } catch (e) {
-        console.error("History error:", e);
-        setReservations([]);
-      } finally {
+    setLoading(true);
+    return onSnapshot(query(collection(db, "reservations"), where("lotId", "==", lotId)),
+      (snapshot) => {
+        setReservations(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)));
         setLoading(false);
-      }
-    };
-    fetchHistory();
+      },
+      (error) => { console.error("History error:", error); setLoading(false); });
+
   }, [lotId]);
 
   // 3. Live pending reservations (with confirm/chat actions)
@@ -169,28 +170,63 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
                 {res.ticketCode && <Text style={styles.resTicketCode}># {res.ticketCode}</Text>}
 
                 <View style={styles.resActions}>
-                  <TouchableOpacity
-                    style={styles.confirmBtn}
-                    onPress={() => handleConfirmReservation(res.id, res)}
-                    disabled={confirmingId === res.id}
-                  >
-                    {confirmingId === res.id
-                      ? <ActivityIndicator color="#0D1117" size="small" />
-                      : <Text style={styles.confirmText}>✓ {t.confirmReservation}</Text>
-                    }
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.chatBtn}
-                    onPress={() => parentNavigation?.navigate("Chat", {
-                      reservationId: res.id,
-                      driverName:    res.driverName || t.driver,
-                      guardName,
-                      role:          "guard",
-                    })}
-                  >
-                    <Ionicons name="chatbubble" size={18} color={theme.brandAccent} />
-                  </TouchableOpacity>
-                </View>
+  {res.status === "paid" && (
+    <TouchableOpacity
+      style={styles.confirmBtn}
+      onPress={() => handleConfirmReservation(res.id, res)}
+      disabled={confirmingId === res.id}
+    >
+      {confirmingId === res.id
+        ? <ActivityIndicator color="#0D1117" size="small" />
+        : <Text style={styles.confirmText}>✓ {t.confirmReservation}</Text>
+      }
+    </TouchableOpacity>
+  )}
+
+  {res.status === "pending" && res.paymentMethod === "especes" && (
+  <View style={[styles.confirmBtn, { backgroundColor: theme.surfaceAlt, borderWidth: 1, borderColor: "#eab308" }]}>
+    <Text style={[styles.confirmText, { color: "#eab308" }]}>
+      💵 {t.awaitingCashScan ?? "Confirmer sur l'onglet Dashboard"}
+    </Text>
+  </View>
+)}
+
+  {res.status === "awaiting_driver_confirmation" && (
+    <View style={[styles.confirmBtn, { backgroundColor: theme.surfaceAlt, borderWidth: 1, borderColor: theme.brandAccent }]}>
+      <Text style={[styles.confirmText, { color: theme.brandAccent }]}>
+        ⏳ {t.statusAwaitingConfirmation ?? "En attente du conducteur"}
+      </Text>
+    </View>
+  )}
+
+  {["pending", "paid"].includes(res.status) && (
+    <TouchableOpacity style={[styles.confirmBtn, { backgroundColor: "#dc2626" }]}
+      disabled={confirmingId === res.id}
+      onPress={() => Alert.alert(t.cancelReservationTitle, t.cancelReservationBody, [
+        { text: t.back, style: "cancel" },
+        { text: t.cancel, style: "destructive", onPress: async () => {
+          setConfirmingId(res.id);
+          try { await cancelReservation(res.id); }
+          catch (error) { Alert.alert(t.error, error.message); }
+          finally { setConfirmingId(null); }
+        } },
+      ])}>
+      <Text style={[styles.confirmText, { color: "white" }]}>{t.cancel}</Text>
+    </TouchableOpacity>
+  )}
+
+  <TouchableOpacity
+    style={styles.chatBtn}
+    onPress={() => parentNavigation?.navigate("Chat", {
+      reservationId: res.id,
+      driverName:    res.driverName || t.driver,
+      guardName,
+      role:          "guard",
+    })}
+  >
+    <Ionicons name="chatbubble" size={18} color={theme.brandAccent} />
+  </TouchableOpacity>
+</View>
               </View>
             </View>
           ))

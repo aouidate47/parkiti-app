@@ -72,12 +72,6 @@ service cloud.firestore {
           )
           ||
           (
-            request.resource.data.available == resource.data.available
-            && request.resource.data.reserved == resource.data.reserved - 1
-            && request.resource.data.occupied == resource.data.occupied + 1
-          )
-          ||
-          (
             // Spot given back because the reservation was cancelled in this same write.
             request.resource.data.available == resource.data.available + 1
             && request.resource.data.reserved == resource.data.reserved - 1
@@ -122,8 +116,20 @@ service cloud.firestore {
       allow update: if request.auth != null
         && resource.data.guardId == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
-        && resource.data.status in ["pending", "paid", "awaiting_driver_confirmation"]
+        && resource.data.status == "paid"
         && request.resource.data.status == "confirmed";
+
+      // A guard may decline an uncompleted booking, returning its held space
+      // in the same transaction. Wallet refunds are processed by the server.
+      allow update: if request.auth != null
+        && resource.data.guardId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
+        && resource.data.status in ['pending', 'paid']
+        && request.resource.data.status == 'cancelled'
+        && getAfter(/databases/$(database)/documents/parkingLots/$(resource.data.lotId)).data.available ==
+             get(/databases/$(database)/documents/parkingLots/$(resource.data.lotId)).data.available + 1
+        && getAfter(/databases/$(database)/documents/parkingLots/$(resource.data.lotId)).data.reserved ==
+             get(/databases/$(database)/documents/parkingLots/$(resource.data.lotId)).data.reserved - 1;
 
       allow update: if request.auth != null
         && resource.data.guardId == request.auth.uid
@@ -170,9 +176,7 @@ service cloud.firestore {
         && resource.data.get('driverArrivedAt', null) == null
         && resource.data.status in ['pending', 'paid', 'confirmed', 'awaiting_driver_confirmation'];
 
-      allow delete: if request.auth != null
-        && resource.data.driverId == request.auth.uid
-        && resource.data.status == 'pending';
+      allow delete: if false;
     }
     match /walletTransactions/{txnId} {
       allow read:   if request.auth != null && (request.auth.uid == resource.data.userId || isOwner());

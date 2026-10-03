@@ -5,7 +5,9 @@
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
-    "ios": "expo start --ios"
+    "ios": "expo start --ios",
+    "test:unit": "node --test tests/location-and-notifications.cjs",
+    "test:workflow": "node tests/workflow.cjs"
   },
   "dependencies": {
     "@expo-google-fonts/anton": "^0.4.2",
@@ -17,6 +19,7 @@
     "@react-navigation/native": "^6.1.17",
     "@react-navigation/stack": "^6.3.29",
     "@stripe/stripe-react-native": "0.64.0",
+    "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "expo": "~57.0.20",
     "expo-asset": "~57.0.16",

@@ -114,26 +114,31 @@ export default function DrawerMenuScreen({
   });
 
   useEffect(() => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
+  if (!visible) return;                 // only load while the drawer is open
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
 
-    let active = true;
-    (async () => {
-      try {
-        const snap = await getDoc(doc(db, "publicProfiles", uid));
-        if (!active || !snap.exists()) return;
-        const data = snap.data();
-        setLiveRating({
-          ratingSum: data.ratingSum || 0,
-          ratingCount: data.ratingCount || 0,
-        });
-      } catch (e) {
+  let active = true;
+  (async () => {
+    try {
+      const snap = await getDoc(doc(db, "publicProfiles", uid));
+      if (!active || !snap.exists()) return;
+      const data = snap.data();
+      setLiveRating({
+        ratingSum: data.ratingSum || 0,
+        ratingCount: data.ratingCount || 0,
+      });
+    } catch (e) {
+      // Logging out closes the drawer and signs the user out while this read is
+      // still running. That permission error is expected, so ignore it.
+      if (active && auth.currentUser) {
         console.error("load drawer rating error:", e);
       }
-    })();
+    }
+  })();
 
-    return () => { active = false; };
-  }, [visible, auth.currentUser?.uid]);
+  return () => { active = false; };
+}, [visible]);
 
   const drawerRating = Number(userStars) > 0 || Number(ratingsCount) > 0
     ? { rating: Number(userStars) || 5.0, count: Number(ratingsCount) || 0 }

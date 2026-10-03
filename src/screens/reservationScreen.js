@@ -19,7 +19,7 @@ import { db } from "../config/firebase";
 import { API_BASE_URL } from "../config/api";
 import { useTheme } from "../config/theme";
 import { useT } from "../config/i18n";
-import { createReservation } from "../services/firestore";
+import { createReservation, confirmCashPayment, disputeCashPayment } from "../services/firestore";
 import { Ionicons, MaterialCommunityIcons, MaterialIcons } from "@expo/vector-icons";
 import Svg, { Rect, Circle } from "react-native-svg";
 import { WebView } from "react-native-webview";
@@ -495,7 +495,8 @@ export default function ReservationScreen({ navigation, route }) {
 
   const [durationMinutes, setDurationMinutes] = useState(60); // default 1h
   const [paymentMethod,   setPaymentMethod]   = useState("wallet");
-  const [selectedSpot,    setSelectedSpot]    = useState(18);
+  // Numbered spaces in the illustration are examples, not assigned inventory.
+  const [selectedSpot,    setSelectedSpot]    = useState(null);
   const [loading,         setLoading]         = useState(false);
   const [ticket,          setTicket]          = useState(null);
   const [reservationId,   setReservationId]   = useState(null);
@@ -529,19 +530,13 @@ export default function ReservationScreen({ navigation, route }) {
 
   const handleDriverConfirm = async () => {
     try {
-      await updateDoc(doc(db, "reservations", reservationId), {
-        status: "paid",
-        paymentLog: arrayUnion({ by: "driver", uid, action: "confirmed", timestamp: Date.now() }),
-      });
+      await confirmCashPayment(reservationId);
     } catch (e) { Alert.alert(t.error, t.cannotConfirm); }
   };
 
   const handleDriverDispute = async () => {
     try {
-      await updateDoc(doc(db, "reservations", reservationId), {
-        status: "disputed",
-        paymentLog: arrayUnion({ by: "driver", uid, action: "disputed", timestamp: Date.now() }),
-      });
+      await disputeCashPayment(reservationId);
       Alert.alert(t.disputeLogged, t.disputeLoggedMsg);
     } catch (e) { Alert.alert(t.error, t.cannotDispute); }
   };
@@ -562,7 +557,6 @@ export default function ReservationScreen({ navigation, route }) {
 
   const handleConfirm = async () => {
     if (!lot)          { Alert.alert(t.error, t.noLotSelected); return; }
-    if (!selectedSpot) { Alert.alert(t.error, t.chooseSpot); return; }
     const amount = total;
     if (paymentMethod === "wallet" && walletBalance < amount) {
       Alert.alert(t.insufficientBalance,
@@ -599,12 +593,14 @@ export default function ReservationScreen({ navigation, route }) {
         durationMinutes, durationLabel: formatDuration(durationMinutes, t),
         amount, paymentMethod, time: timeStr, createdAt: now.toISOString(),
       };
-      await AsyncStorage.setItem("lastTicket", JSON.stringify(tk));
       setReservationId(resId);
       setTicket(tk);
+      await AsyncStorage.setItem("lastTicket", JSON.stringify(tk)).catch(console.warn);
       if (paymentMethod === "wallet") {
-        const updatedWallet = await getDoc(doc(db, "users", uid));
-        setWalletBalance(Number(updatedWallet.data()?.walletBalance || 0));
+        try {
+          const updatedWallet = await getDoc(doc(db, "users", uid));
+          setWalletBalance(Number(updatedWallet.data()?.walletBalance || 0));
+        } catch (error) { console.warn("Wallet refresh failed after successful booking", error); }
       }
     } catch (err) {
       Alert.alert(t.error, t.reservationImpossible);
@@ -622,7 +618,7 @@ export default function ReservationScreen({ navigation, route }) {
               <Ionicons name="checkmark" size={36} color={LIME} />
             </View>
             <Text style={s.successTitle}>{t.reservationConfirmedTitle}</Text>
-            <Text style={s.successSub}>{t.spotLabelShort} S-{ticket.spotNumber} · {ticket.lotName}</Text>
+            <Text style={s.successSub}>{ticket.lotName}</Text>
           </View>
 
           <View style={s.ticketCard}>
@@ -664,7 +660,7 @@ export default function ReservationScreen({ navigation, route }) {
               </View>
 
             )}
-            {[[t.driver, ticket.driverName], [t.spotLabelShort, `S-${ticket.spotNumber}`],
+            {[[t.driver, ticket.driverName],
               [t.duration, ticket.durationLabel], [t.amount, `${ticket.amount} DH`], [t.date, ticket.time]
             ].map(([k, v]) => (
               <View key={k} style={s.ticketRow}>
@@ -736,8 +732,8 @@ export default function ReservationScreen({ navigation, route }) {
               <Text style={s.recapVal} numberOfLines={1}>{lot?.name || "—"}</Text>
             </View>
             <View style={s.recapRow}>
-              <Text style={s.recapKey}>{t.selectedSpotLabel}</Text>
-              <Text style={s.recapVal}>S-{selectedSpot}</Text>
+              <Text style={s.recapKey}>{t.parking}</Text>
+              <Text style={s.recapVal}>{lot?.name || t.parking}</Text>
             </View>
             <View style={s.recapRow}>
               <Text style={s.recapKey}>{t.duration}</Text>
