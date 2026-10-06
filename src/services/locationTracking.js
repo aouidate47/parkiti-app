@@ -1,4 +1,4 @@
-
+// services/locationTracking.js
 export function createLocationTracker(location) {
   const slots = new Map();
   let disposed = false;

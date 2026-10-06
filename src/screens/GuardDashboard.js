@@ -1,16 +1,17 @@
 // ─────────────────────────────────────────────
-//  GUARD DASHBOARD — LIGHT/DARK THEME AWARE (useTheme),
-//  SCANNER, LIVE DATA, AI ALERTS, NOTIFICATIONS,
-//  STATS, SMART GRID, and +1/-1 ACTIONS, RECEIVED RESERVATIONS,
-//  RESERVATION CANCELLATION
+//  GUARD DASHBOARD — MAP VERSION
+//  Map in the background, stat tiles on top, +1/-1 pinned at the bottom.
+//  Live lines: drivers navigating to THIS lot (blue = free navigation,
+//  green = driver with a reservation), read from driverLocations.
 // ─────────────────────────────────────────────
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   View, Text, TouchableOpacity, StyleSheet, ScrollView,
-  Alert, ActivityIndicator, Switch, Modal, AppState, 
+  Alert, ActivityIndicator, Switch, Modal, AppState, Image,
 } from "react-native";
-import { doc, onSnapshot, updateDoc, arrayUnion, setDoc, serverTimestamp } from "firebase/firestore";
+import MapView, { Marker, Polyline } from "react-native-maps";
+import { doc, onSnapshot, collection, query, where, setDoc, serverTimestamp } from "firebase/firestore";
 import { db, auth } from "../config/firebase";
 import { signOut } from "firebase/auth";
 import {
@@ -21,11 +22,9 @@ import {
 } from "../services/firestore";
 import { useTheme, SHADOW } from "../config/theme";
 import { useT, useLang } from "../config/i18n";
+import { DARK_MAP_STYLE } from "../config/mapStyle"; // shared with DriverMapScreen
 import { Feather } from "@expo/vector-icons";
-
-const ROW_SIZE = 20;
-const DOT_SIZE = 22;
-const DOT_GAP  = 6;
+import CarIcon from "../components/CarIcon";
 
 // Semantic status colors — intentionally NOT theme-dependent,
 // they need to read the same in light and dark mode.
@@ -34,129 +33,37 @@ const DANGER  = "#FF5B65";
 const INFO    = "#4F8BFF";
 const WARNING = "#eab308";
 
-function SmartParkingGrid({ totalSpots, free, reserved, t, T }) {
-  const sg = useMemo(() => makeSgStyles(T), [T]);
+// Map pin images — same assets and thresholds as the driver screen.
+const PIN_GREEN  = require("../assets/pincolors/greencolor.png");
+const PIN_YELLOW = require("../assets/pincolors/yellowcolor.png");
+const PIN_RED    = require("../assets/pincolors/redcolor.png");
+const PIN_BLACK  = require("../assets/pincolors/blackcolor.png");
 
-  // occupied must exclude reserved spots
-  const occupied = Math.max(totalSpots - free - reserved, 0);
+const getLotPin = (available, capacity, isOnline) => {
+  if (!isOnline) return PIN_BLACK;
+  const total = Math.max(capacity || 1, 1);
+  if (available === 0 || available === 1) return PIN_RED;
+  const ratio = available / total;
+  if (ratio > 0.6) return PIN_GREEN;
+  if (ratio >= 0.3) return PIN_YELLOW;
+  return PIN_RED;
+};
 
-  if (totalSpots < 50) {
-    const dots = Array.from({ length: totalSpots }, (_, i) => i < occupied);
-    return (
-      <View style={sg.block}>
-        <View style={sg.titleRow}>
-          <Text style={sg.sectionTitle}>{t.spotsRealtime}</Text>
-          <View style={sg.legendRow}>
-            <View style={sg.legendItem}>
-              <View style={[sg.legendDot, { backgroundColor: SUCCESS }]} />
-              <Text style={sg.legendLabel}>{t.free}</Text>
-            </View>
-            <View style={sg.legendItem}>
-              <View style={[sg.legendDot, { backgroundColor: DANGER }]} />
-              <Text style={sg.legendLabel}>{t.occupied}</Text>
-            </View>
-          </View>
-        </View>
-        <View style={sg.dotGrid}>
-          {dots.map((isOccupied, i) => (
-            <View
-              key={i}
-              style={[sg.dot, { backgroundColor: isOccupied ? DANGER : SUCCESS }]}
-            />
-          ))}
-        </View>
-      </View>
-    );
-  }
+// A driver doc with no update for this long is treated as gone
+// (app killed mid-navigation never calls clearLiveLocation).
+const STALE_MS = 3 * 60 * 1000;
 
-  const rows = useMemo(() => {
-    const result = [];
-    let spotsLeft = totalSpots;
-    let freeLeft  = free;
-    let rowIndex  = 0;
-    while (spotsLeft > 0) {
-      const rowSize = Math.min(ROW_SIZE, spotsLeft);
-      const rowFree = Math.min(freeLeft, rowSize);
-      result.push({
-        label:   String.fromCharCode(65 + rowIndex),
-        rowSize,
-        rowFree,
-        freePct: rowFree / rowSize,
-      });
-      spotsLeft -= rowSize;
-      freeLeft  -= rowFree;
-      rowIndex++;
-    }
-    return result;
-  }, [totalSpots, free]);
+const haversineDistance = (a, b) => {
+  const R = 6371000;
+  const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
+  const dLon = ((b.longitude - a.longitude) * Math.PI) / 180;
+  const sinLat = Math.sin(dLat / 2);
+  const sinLon = Math.sin(dLon / 2);
+  const c = sinLat * sinLat + Math.cos((a.latitude * Math.PI) / 180) * Math.cos((b.latitude * Math.PI) / 180) * sinLon * sinLon;
+  return R * 2 * Math.atan2(Math.sqrt(c), Math.sqrt(1 - c));
+};
 
-  return (
-    <View style={sg.block}>
-      <Text style={sg.sectionTitle}>{t.spotsRealtime}</Text>
-      {rows.map((row) => (
-        <View key={row.label} style={sg.row}>
-          <Text style={sg.label}>{t.row} {row.label}</Text>
-          <View style={sg.barBg}>
-            <View
-              style={[
-                sg.barFill,
-                {
-                  width: `${Math.round(row.freePct * 100)}%`,
-                  backgroundColor:
-                    row.rowFree === 0   ? DANGER  :
-                    row.freePct > 0.5   ? SUCCESS : WARNING,
-                },
-              ]}
-            />
-          </View>
-          <Text
-            style={[
-              sg.count,
-              {
-                color:
-                  row.rowFree === 0           ? DANGER  :
-                  row.rowFree === row.rowSize  ? SUCCESS : T.textMuted,
-              },
-            ]}
-          >
-            {row.rowFree}/{row.rowSize}
-          </Text>
-        </View>
-      ))}
-      <View style={sg.legendRow}>
-        <View style={sg.legendItem}>
-          <View style={[sg.legendDot, { backgroundColor: SUCCESS }]} />
-          <Text style={sg.legendLabel}>{t.available}</Text>
-        </View>
-        <View style={sg.legendItem}>
-          <View style={[sg.legendDot, { backgroundColor: DANGER }]} />
-          <Text style={sg.legendLabel}>{t.full}</Text>
-        </View>
-        <View style={sg.legendItem}>
-          <View style={[sg.legendDot, { backgroundColor: WARNING }]} />
-          <Text style={sg.legendLabel}>{t.partial}</Text>
-        </View>
-      </View>
-    </View>
-  );
-}
-
-const makeSgStyles = (T) => StyleSheet.create({
-  block:        { marginBottom: 24 },
-  titleRow:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 },
-  sectionTitle: { color: T.text, fontSize: 15, fontWeight: "800", marginBottom: 12 },
-  dotGrid:      { flexDirection: "row", flexWrap: "wrap", gap: DOT_GAP },
-  dot:          { width: DOT_SIZE, height: DOT_SIZE, borderRadius: 6 },
-  row:          { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 10 },
-  label:        { color: T.textMuted, fontSize: 12, fontWeight: "700", width: 60 },
-  barBg:        { flex: 1, height: 26, backgroundColor: T.surface, borderRadius: 8, overflow: "hidden", borderWidth: 1, borderColor: T.border },
-  barFill:      { height: "100%", borderRadius: 8 },
-  count:        { fontSize: 12, fontWeight: "700", width: 36, textAlign: "right" },
-  legendRow:    { flexDirection: "row", gap: 16, marginTop: 8 },
-  legendItem:   { flexDirection: "row", alignItems: "center", gap: 6 },
-  legendDot:    { width: 10, height: 10, borderRadius: 3 },
-  legendLabel:  { color: T.textMuted, fontSize: 12 },
-});
+const formatDistance = (m) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`);
 
 function PinnedActions({ free, occupied, updating, onAction, t, T }) {
   const pa = useMemo(() => makePaStyles(T), [T]);
@@ -229,6 +136,12 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
   const [notifications, setNotifications] = useState([]);
   const [notifModalVisible, setNotifModalVisible] = useState(false);
 
+  // ── Map + live drivers ──
+  const mapRef = useRef(null);
+  const [mapReady, setMapReady]     = useState(false);
+  const [incoming, setIncoming]     = useState([]);   // raw driverLocations docs for this lot
+  const [nowTick,  setNowTick]      = useState(Date.now());
+
   const t = useT(lang);
 
   // reserved is now part of the derived counts
@@ -242,6 +155,22 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
     (r) => r.paymentMethod === "especes" && r.status === "pending"
   );
 
+  const lotPoint = useMemo(
+    () => (lot?.latitude != null && lot?.longitude != null
+      ? { latitude: lot.latitude, longitude: lot.longitude }
+      : null),
+    [lot?.latitude, lot?.longitude]
+  );
+
+  // Moves the map back onto the guard's own lot (chosen in the setup screen).
+  const goToLot = () => {
+    if (!lotPoint) return;
+    mapRef.current?.animateToRegion(
+      { ...lotPoint, latitudeDelta: 0.008, longitudeDelta: 0.008 },
+      600
+    );
+  };
+
   const handleConfirmCashReceived = async (reservationId) => {
     try {
       await requestCashPaymentConfirmation(reservationId);
@@ -250,44 +179,53 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
     }
   };
 
+  // Keeps the lot pin redrawing for a moment after the count / status changes,
+  // then stops (continuous tracking drains battery and can flicker on Android).
+  const [trackPin, setTrackPin] = useState(true);
+  useEffect(() => {
+    setTrackPin(true);
+    const id = setTimeout(() => setTrackPin(false), 800);
+    return () => clearTimeout(id);
+  }, [free, isOnline, totalSpots]);
+
   // ── Presence heartbeat — lets the dashboard know the guard app is open ──
   useEffect(() => {
-  if (!uid || !lotId) return;   // ← guard: skip entirely until lotId is real
-  let interval;
+    if (!uid || !lotId) return;   // ← guard: skip entirely until lotId is real
+    let interval;
 
-  const writeHeartbeat = async () => {
-    try {
-      await setDoc(
-        doc(db, "guardPresence", uid),
-        { lastSeen: serverTimestamp(), lotId },
-        { merge: true }
-      );
-    } catch (e) {
-      console.error("guardPresence heartbeat failed:", e);
-    }
-  };
+    const writeHeartbeat = async () => {
+      try {
+        await setDoc(
+          doc(db, "guardPresence", uid),
+          { lastSeen: serverTimestamp(), lotId },
+          { merge: true }
+        );
+      } catch (e) {
+        console.error("guardPresence heartbeat failed:", e);
+      }
+    };
 
-  const startHeartbeat = () => {
-    writeHeartbeat();
-    interval = setInterval(writeHeartbeat, 60000);
-  };
+    const startHeartbeat = () => {
+      writeHeartbeat();
+      interval = setInterval(writeHeartbeat, 60000);
+    };
 
-  const stopHeartbeat = () => {
-    if (interval) clearInterval(interval);
-  };
+    const stopHeartbeat = () => {
+      if (interval) clearInterval(interval);
+    };
 
-  const sub = AppState.addEventListener("change", (nextState) => {
-    if (nextState === "active") startHeartbeat();
-    else stopHeartbeat();
-  });
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") startHeartbeat();
+      else stopHeartbeat();
+    });
 
-  startHeartbeat();
+    startHeartbeat();
 
-  return () => {
-    stopHeartbeat();
-    sub.remove();
-  };
-}, [uid, lotId]);
+    return () => {
+      stopHeartbeat();
+      sub.remove();
+    };
+  }, [uid, lotId]);
 
   useEffect(() => {
     if (!lot) return;
@@ -302,6 +240,63 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
       setAlertDismissed(false);
     }
   }, [free, totalSpots, lot, lang]);
+
+  // ── Live drivers heading to THIS lot ───────
+  // pushLiveLocation already writes lotId / status / reservationId, so a
+  // single-field query is enough (no composite index needed).
+  useEffect(() => {
+    if (!lotId) return;
+    const q = query(collection(db, "driverLocations"), where("lotId", "==", lotId));
+    const unsub = onSnapshot(
+      q,
+      (snap) => setIncoming(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (error) => console.error("driverLocations listener error:", error?.code, error?.message)
+    );
+    return () => unsub();
+  }, [lotId]);
+
+  // Re-evaluate staleness even when no new snapshot arrives.
+  useEffect(() => {
+    const i = setInterval(() => setNowTick(Date.now()), 30000);
+    return () => clearInterval(i);
+  }, []);
+
+  const incomingDrivers = useMemo(() => incoming.filter((d) => {
+    // clearLiveLocation() sets status "idle" but leaves lotId/lat/lng in place,
+    // so the status check is what removes a driver who arrived or cancelled.
+    if (d.status !== "navigating" && d.status !== "reservation") return false;
+    if (d.lat == null || d.lng == null) return false;
+    const ts = d.updatedAt?.toMillis?.();
+    return ts == null || nowTick - ts < STALE_MS;
+  }), [incoming, nowTick]);
+
+  const reservedCount = incomingDrivers.filter((d) => d.status === "reservation").length;
+  const navigatingCount = incomingDrivers.length - reservedCount;
+
+  // Re-fit the camera only when drivers appear/disappear — not on every GPS tick.
+  const driverKey = useMemo(() => incomingDrivers.map((d) => d.id).sort().join(","), [incomingDrivers]);
+
+  // Must stay BELOW driverKey (it uses it). Keeps the car markers redrawing for
+  // one second after a driver appears/disappears so the SVG renders, then stops.
+  const [trackCars, setTrackCars] = useState(true);
+  useEffect(() => {
+    setTrackCars(true);
+    const id = setTimeout(() => setTrackCars(false), 1000);
+    return () => clearTimeout(id);
+  }, [driverKey]);
+
+  useEffect(() => {
+    if (!mapReady || !lotPoint) return;
+    if (incomingDrivers.length === 0) {
+      mapRef.current?.animateToRegion({ ...lotPoint, latitudeDelta: 0.008, longitudeDelta: 0.008 }, 500);
+      return;
+    }
+    const points = [lotPoint, ...incomingDrivers.map((d) => ({ latitude: d.lat, longitude: d.lng }))];
+    mapRef.current?.fitToCoordinates(points, {
+      edgePadding: { top: 290, right: 60, bottom: 300, left: 60 },
+      animated: true,
+    });
+  }, [driverKey, mapReady, lotPoint]);
 
   // ── Notifications ──────────────────────────
   useEffect(() => {
@@ -342,11 +337,7 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
     return () => unsub();
   }, [lotId]);
 
-  // ── FIX: only count reservations that actually need guard action.
-  // subscribeToPendingReservations now also returns "paid" and
-  // "awaiting_driver_confirmation" reservations (needed so they don't
-  // disappear from the lists mid-flow), but those are waiting on the
-  // DRIVER, not the guard — they shouldn't inflate the guard's badge.
+  // Only count reservations that actually need guard action.
   useEffect(() => {
     const actionable = reservations.filter((r) => r.status === "pending").length;
     onReservationCountChange?.(actionable);
@@ -394,27 +385,27 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
   };
 
   // ── Rest / disabled check — signs the guard out as soon as the owner pauses the account ──
-useEffect(() => {
-  if (!uid) return;
-  let handled = false;
-  const unsub = onSnapshot(
-    doc(db, "users", uid),
-    async (snap) => {
-      const data = snap.data();
-      const until = data?.suspendedUntil?.toMillis?.() ?? 0;
-      const onRest = until > Date.now();
-      if (handled || !(onRest || data?.disabled)) return;
-      handled = true;
-      const msg = onRest
-        ? `Votre compte est en pause jusqu'au ${new Date(until).toLocaleString()}.`
-        : "Votre compte est désactivé.";
-      try { await signOut(auth); } catch (e) { console.error("signOut failed:", e); }
-      Alert.alert("Compte en repos", msg);
-    },
-    (error) => console.error("user doc listener error:", error?.code, error?.message)
-  );
-  return () => unsub();
-}, [uid]);
+  useEffect(() => {
+    if (!uid) return;
+    let handled = false;
+    const unsub = onSnapshot(
+      doc(db, "users", uid),
+      async (snap) => {
+        const data = snap.data();
+        const until = data?.suspendedUntil?.toMillis?.() ?? 0;
+        const onRest = until > Date.now();
+        if (handled || !(onRest || data?.disabled)) return;
+        handled = true;
+        const msg = onRest
+          ? `Votre compte est en pause jusqu'au ${new Date(until).toLocaleString()}.`
+          : "Votre compte est désactivé.";
+        try { await signOut(auth); } catch (e) { console.error("signOut failed:", e); }
+        Alert.alert("Compte en repos", msg);
+      },
+      (error) => console.error("user doc listener error:", error?.code, error?.message)
+    );
+    return () => unsub();
+  }, [uid]);
 
   // early returns come AFTER all hooks
   if (!lotId) {
@@ -435,14 +426,109 @@ useEffect(() => {
 
   const showAlert = aiAlert && !alertDismissed;
 
+  const initialRegion = lotPoint
+    ? { ...lotPoint, latitudeDelta: 0.008, longitudeDelta: 0.008 }
+    : { latitude: 31.6315, longitude: -7.9825, latitudeDelta: 0.02, longitudeDelta: 0.02 };
+
   return (
     <View style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+
+      {/* MAP */}
+      <MapView
+        ref={mapRef}
+        style={StyleSheet.absoluteFill}
+        initialRegion={initialRegion}
+        mapType="standard"
+        customMapStyle={T.isDark ? DARK_MAP_STYLE : []}
+        onMapReady={() => setMapReady(true)}
+        showsCompass={false}
+        toolbarEnabled={false}
+        rotateEnabled={false}
+        pitchEnabled={false}
+      >
+        {/* Guard's own lot */}
+        {lotPoint && (
+          <Marker
+            coordinate={lotPoint}
+            tracksViewChanges={trackPin}
+            title={lot?.name || "Parking"}
+          >
+            <View style={styles.markerPinWrap}>
+              <Image
+                source={getLotPin(free, totalSpots, isOnline)}
+                style={styles.markerPinImage}
+                resizeMode="contain"
+              />
+              <View style={styles.markerPinLabelWrap} pointerEvents="none">
+                <Text style={[styles.markerPinLabel, { color: T.isDark ? "#fff" : "#0D1117" }]} numberOfLines={1}>
+                  {isOnline ? free : (t.closed ?? "Fermé")}
+                </Text>
+              </View>
+            </View>
+          </Marker>
+        )}
+
+        {/* Incoming drivers: one line + one car each */}
+        {lotPoint && incomingDrivers.map((d) => {
+          const color = d.status === "reservation" ? SUCCESS : INFO;
+          const driverPoint = { latitude: d.lat, longitude: d.lng };
+          return (
+            <React.Fragment key={d.id}>
+              <Polyline
+                coordinates={[driverPoint, lotPoint]}
+                strokeColor={color}
+                strokeWidth={4}
+                lineCap="round"
+                lineJoin="round"
+              />
+              <Marker
+                key={`${d.id}-${d.status}`}
+                coordinate={driverPoint}
+                anchor={{ x: 0.5, y: 0.5 }}
+                flat
+                rotation={d.heading || 0}
+                tracksViewChanges={trackCars}
+                title={d.driverName || "Conducteur"}
+                description={`${formatDistance(haversineDistance(driverPoint, lotPoint))} · ${d.status === "reservation" ? "Réservation" : "En route"}`}
+              >
+                <CarIcon width={24} height={36} />
+              </Marker>
+            </React.Fragment>
+          );
+        })}
+      </MapView>
+
+      {/* TOP STACK — floats over the map; touches pass through the gaps */}
+      <View style={styles.topStack} pointerEvents="box-none">
 
         <View style={styles.topOverlay}>
           <View style={{ flex: 1 }}>
             <Text style={styles.pageTitle}>{t.dashboard}</Text>
-            <Text style={styles.pageSubtitle}>{lot?.name || "Parking Central"}</Text>
+            <View style={styles.subtitleRow}>
+              <Feather
+                name={isOnline ? "check-circle" : "x-circle"}
+                size={14}
+                color={isOnline ? SUCCESS : DANGER}
+              />
+              <Text style={styles.pageSubtitle} numberOfLines={1}>
+                {lot?.name || "Parking Central"}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.switchBox}>
+            {togglingStatus
+              ? <ActivityIndicator color={T.brandAccent} />
+              : (
+                <Switch
+                  value={isOnline}
+                  onValueChange={handleToggleStatus}
+                  trackColor={{ false: DANGER, true: SUCCESS }}
+                  thumbColor="#fff"
+                  style={styles.switchInner}
+                />
+              )
+            }
           </View>
 
           <TouchableOpacity
@@ -475,7 +561,6 @@ useEffect(() => {
             <Text style={[styles.statValue, { color: DANGER }]}>{occupied}</Text>
             <Text style={styles.statLabel}>{t.occupied}</Text>
           </View>
-          {/* Show reserved count as its own tile so guard knows the split */}
           <View style={[styles.statTile, { borderColor: T.brandAccent }]}>
             <Text style={[styles.statValue, { color: T.brandAccent }]}>{reserved}</Text>
             <Text style={styles.statLabel}>{t.reserved ?? "Réservés"}</Text>
@@ -486,18 +571,28 @@ useEffect(() => {
           </View>
         </View>
 
-        <View style={[styles.statusCard, isOnline ? styles.statusCardOnline : styles.statusCardOffline]}>
-          <View style={styles.statusLeft}>
-            <Text style={styles.statusIcon}>{isOnline ? "🟢" : "🔴"}</Text>
-            <View>
-              <Text style={styles.statusTitle}>{isOnline ? t.startShift : t.endShift}</Text>
-              <Text style={styles.statusSub}>{isOnline ? t.visibleDrivers : t.hiddenDrivers}</Text>
-            </View>
-          </View>
-          {togglingStatus
-            ? <ActivityIndicator color={T.brandAccent} />
-            : <Switch value={isOnline} onValueChange={handleToggleStatus} trackColor={{ false: DANGER, true: SUCCESS }} thumbColor="#fff" />
-          }
+        {/* Incoming drivers summary — doubles as the legend for the line colors */}
+        <View style={styles.incomingPill}>
+          {incomingDrivers.length === 0 ? (
+            <Text style={styles.incomingText}>Aucun conducteur en route</Text>
+          ) : (
+            <>
+              <View style={[styles.legendDot, { backgroundColor: INFO }]} />
+              <Text style={styles.incomingText}>{navigatingCount} en route</Text>
+              <View style={[styles.legendDot, { backgroundColor: SUCCESS, marginLeft: 12 }]} />
+              <Text style={styles.incomingText}>{reservedCount} réservé{reservedCount > 1 ? "s" : ""}</Text>
+            </>
+          )}
+
+          <TouchableOpacity
+            style={styles.locateBtn}
+            onPress={goToLot}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel="Centrer sur mon parking"
+          >
+            <Feather name="map-pin" size={14} color={T.brandAccent} />
+          </TouchableOpacity>
         </View>
 
         {showAlert && (
@@ -512,16 +607,16 @@ useEffect(() => {
             </TouchableOpacity>
           </View>
         )}
+      </View>
 
-        {/* pass reserved so SmartParkingGrid uses the correct occupied count */}
-        <SmartParkingGrid totalSpots={totalSpots} free={free} reserved={reserved} t={t} T={T} />
-   
-        {pendingCash.length > 0 && (
-          <View style={{ marginBottom: 20 }}>
-            <Text style={styles.pageTitle}>Paiements en espèces à confirmer</Text>
+      {/* PENDING CASH PAYMENTS — floats above the +1/-1 buttons */}
+      {pendingCash.length > 0 && (
+        <View style={styles.cashCard}>
+          <Text style={styles.cashTitle}>Paiements en espèces à confirmer</Text>
+          <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={false}>
             {pendingCash.map((r) => (
-              <View key={r.id} style={[styles.statTile, { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 10 }]}>
-                <View>
+              <View key={r.id} style={styles.cashRow}>
+                <View style={{ flex: 1 }}>
                   <Text style={{ color: T.text, fontWeight: "800" }}>{r.driverName}{r.spotNumber ? ` · S-${r.spotNumber}` : ""}</Text>
                   <Text style={{ color: T.textMuted, fontSize: 12 }}>{r.amount} DH</Text>
                 </View>
@@ -533,13 +628,10 @@ useEffect(() => {
                 </TouchableOpacity>
               </View>
             ))}
-          </View>
-        )}
+          </ScrollView>
+        </View>
+      )}
 
-
-      </ScrollView>
-
-      {/* occupied passed here now correctly excludes reserved */}
       <PinnedActions free={free} occupied={occupied} updating={updating} onAction={handleAction} t={t} T={T} />
 
       <Modal
@@ -577,41 +669,59 @@ useEffect(() => {
 const makeStyles = (T) => StyleSheet.create({
   container: { flex: 1, backgroundColor: T.bg },
   center:    { flex: 1, backgroundColor: T.bg, justifyContent: "center", alignItems: "center" },
-  scroll:    { padding: 20, paddingTop: 50, paddingBottom: 210 },
+
+  topStack: { position: "absolute", top: 50, left: 16, right: 16 },
 
   topOverlay:   {
-    flexDirection: "row", alignItems: "center",
-    backgroundColor: T.isDark ? "rgba(9, 11, 17, 0.5)" : "rgba(255,255,255,0.7)",
-    borderRadius: 18, paddingHorizontal: 16, paddingVertical: 14, marginBottom: 20,
-    borderWidth: T.isDark ? 0 : 1, borderColor: T.border,
+    flexDirection: "row", alignItems: "center", gap: 8,
+    backgroundColor: T.surface,
+    borderRadius: 18, paddingHorizontal: 16, paddingVertical: 12, marginBottom: 10,
+    borderWidth: 1, borderColor: T.border,
   },
   pageTitle:    { color: T.text, fontSize: 16, fontWeight: "900" },
-  pageSubtitle: { color: T.textMuted, fontSize: 12, marginTop: 2 },
+  subtitleRow:  { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 2 },
+  pageSubtitle: { color: T.textMuted, fontSize: 12, flexShrink: 1 },
 
   scanBadge:     { width: 36, height: 36, borderRadius: 18, justifyContent: "center", alignItems: "center" },
   scanBadgeText: { color: "#fff", fontSize: 18, fontWeight: "900" },
 
-  bellBtn:        { width: 40, height: 40, borderRadius: 20, backgroundColor: T.surface, justifyContent: "center", alignItems: "center", marginLeft: 10, borderWidth: 1, borderColor: T.border },
+  bellBtn:        { width: 40, height: 40, borderRadius: 20, backgroundColor: T.bg, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: T.border },
   bellBadge:      { position: "absolute", top: -2, right: -2, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: DANGER, justifyContent: "center", alignItems: "center", paddingHorizontal: 4 },
   bellBadgeText:  { color: "#fff", fontSize: 10, fontWeight: "900" },
 
-  statsRow:  { flexDirection: "row", gap: 12, marginBottom: 16 },
-  statTile:  { flex: 1, backgroundColor: T.surface, borderRadius: 16, padding: 16, alignItems: "center", borderWidth: 1 },
-  statValue: { fontSize: 26, fontWeight: "900", marginBottom: 4 },
+  switchBox:   { height: 40, minWidth: 52, justifyContent: "center", alignItems: "center" },
+  switchInner: { transform: [{ scale: 0.85 }] },
+
+  statsRow:  { flexDirection: "row", gap: 8, marginBottom: 8 },
+  statTile:  { flex: 1, backgroundColor: T.surface, borderRadius: 16, paddingVertical: 10, paddingHorizontal: 6, alignItems: "center", borderWidth: 1 },
+  statValue: { fontSize: 22, fontWeight: "900", marginBottom: 2 },
   statLabel: { color: T.textMuted, fontSize: 11, fontWeight: "700" },
 
-  statusCard:        { borderRadius: 18, padding: 16, marginBottom: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  statusCardOnline:  { backgroundColor: T.isDark ? "rgba(22,163,74,0.12)"  : "rgba(22,163,74,0.08)",  borderWidth: 1, borderColor: SUCCESS },
-  statusCardOffline: { backgroundColor: T.isDark ? "rgba(220,38,38,0.12)" : "rgba(220,38,38,0.08)", borderWidth: 1, borderColor: DANGER },
-  statusLeft:        { flexDirection: "row", alignItems: "center", gap: 12, flex: 1 },
-  statusIcon:        { fontSize: 22 },
-  statusTitle:       { color: T.text, fontWeight: "800", fontSize: 14 },
-  statusSub:         { color: T.textMuted, fontSize: 11, marginTop: 2 },
+  incomingPill: {
+    alignSelf: "flex-start", flexDirection: "row", alignItems: "center",
+    backgroundColor: T.surface, borderRadius: 14, borderWidth: 1, borderColor: T.border,
+    paddingHorizontal: 12, paddingVertical: 7, marginBottom: 8,
+  },
+  incomingText: { color: T.text, fontSize: 12, fontWeight: "700", marginLeft: 6 },
+  locateBtn:    { marginLeft: 10, justifyContent: "center", alignItems: "center" },
+  legendDot:    { width: 10, height: 10, borderRadius: 5 },
 
-  aiAlertCard:        { backgroundColor: T.isDark ? "rgba(234,179,8,0.12)" : "rgba(234,179,8,0.10)", borderWidth: 1, borderColor: WARNING, borderRadius: 14, padding: 14, marginBottom: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  markerPinWrap:  { width: 44, height: 56, alignItems: "center", justifyContent: "flex-start" },
+  markerPinImage: { width: 90, height: 70 },
+  markerPinLabelWrap: {
+    position: "absolute", top: 6, left: 0, right: 0,
+    alignItems: "center", justifyContent: "center",
+  },
+  markerPinLabel: { fontWeight: "900", fontSize: 13, textShadowColor: "rgba(0,0,0,0.45)", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 },
+
+  aiAlertCard:        { backgroundColor: T.isDark ? "rgba(234,179,8,0.18)" : "rgba(234,179,8,0.16)", borderWidth: 1, borderColor: WARNING, borderRadius: 14, padding: 12, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   aiAlertText:        { color: WARNING, fontWeight: "700", fontSize: 13, flex: 1 },
   aiAlertDismiss:     { paddingLeft: 12 },
   aiAlertDismissText: { color: WARNING, fontSize: 16, fontWeight: "900" },
+
+  cashCard:  { position: "absolute", left: 16, right: 16, bottom: 210, maxHeight: 190, backgroundColor: T.surface, borderRadius: 18, borderWidth: 1, borderColor: T.border, padding: 12, ...SHADOW },
+  cashTitle: { color: T.text, fontSize: 14, fontWeight: "900", marginBottom: 6 },
+  cashRow:   { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8 },
 
   notifOverlay:      { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" },
   notifModal:        { backgroundColor: T.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: "70%", paddingBottom: 24 },
