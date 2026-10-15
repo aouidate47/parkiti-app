@@ -30,7 +30,9 @@ Reservations do not require the Firebase Blaze plan. The API checks expired rese
 
 Read [SECURITY-REVIEW.md](SECURITY-REVIEW.md) before deploying. This patch intentionally requires coordinated backend, rules and mobile releases: old clients can no longer write reservation/payment records directly.
 
-New registrations verify a six-digit Meta WhatsApp authentication code and then sign in with the phone number and password. Existing email accounts and legacy phone logins remain supported. Production phone signup requires an approved Meta authentication template and server-side Cloud API settings; set `OTP_ENABLED=true` and keep `OTP_REQUIRED=true` only after testing delivery. Keep Meta tokens and the OTP HMAC secret on the API host, never in Expo. The local pilot uses seeded accounts and does not send OTP messages.
+New registrations verify a six-digit Meta WhatsApp authentication code once, then sign in with a phone number and password; the code is not requested at every login. The shared login screen accepts phone numbers only. Phone numbers are normalized and mapped to an internal Firebase Auth identifier, so users do not need to enter an email. Email-only legacy accounts require migration or recovery before they can use phone-only login. Production signup requires an approved Meta authentication template and server-side Cloud API settings; set `OTP_ENABLED=true` and keep `OTP_REQUIRED=true` only after testing delivery. Keep Meta tokens and the OTP HMAC secret on the API host, never in Expo. The local pilot uses seeded accounts and does not send OTP messages.
+
+The step-by-step tutorial remains available without the animated Parki mascot; the mascot is deferred for a future update.
 
 CMI top-ups return a safe 503 until the official merchant-specific adapter is implemented and validated. Cash bookings and existing wallet balances remain supported. Do not invent CMI hashes or enable the old placeholder implementation.
 
@@ -47,4 +49,4 @@ See [tests/README.md](tests/README.md) for test isolation and limitations. Scann
 
 ## Git repositories
 
-The root and `parking-api` have independent Git histories. Review both working trees. The submodule URL is the actual existing Git remote, not a JavaScript environment expression. Keep the submodule; commit/review it separately only when authorized, then update the parent's gitlink. No commit or deployment is part of these changes.
+The root and `parking-api` have independent Git histories. Review both working trees. The submodule URL is the actual existing Git remote, not a JavaScript environment expression. Keep the submodule; commit and push backend changes first, then update the parent repository's gitlink so it points to a commit reachable from the backend remote. Review production deployments separately from Git pushes.

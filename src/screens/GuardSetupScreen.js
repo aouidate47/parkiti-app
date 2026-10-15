@@ -1,6 +1,5 @@
 // ─────────────────────────────────────────────
-//  GUARD SETUP SCREEN — upgraded UX (v4)
-//  • Real vector icons (Ionicons) instead of emojis
+//  GUARD SETUP SCREEN
 //  • Terms & conditions modal (must accept)
 //  • Pricing: single pricePerHour (drives flexible
 //    duration on ReservationScreen) + optional
@@ -8,7 +7,6 @@
 //  • Location is picked on a separate full-screen
 //    LocationPickerScreen (map + search + GPS),
 //    reached via a button/summary card here
-//  • Dark / light theme via useTheme()
 // ─────────────────────────────────────────────
 
 import React, { useState, useRef } from "react";
