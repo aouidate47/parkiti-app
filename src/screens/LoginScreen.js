@@ -45,7 +45,7 @@ const friendlyError = (e) => {
     case "auth/invalid-credential":
     case "auth/user-not-found":
     case "auth/wrong-password":
-      return "Email, numéro ou mot de passe incorrect.";
+      return "Numéro de téléphone ou mot de passe incorrect.";
     case "auth/too-many-requests":
       return "Trop de tentatives. Réessayez plus tard.";
     case "auth/network-request-failed":
@@ -86,21 +86,19 @@ export default function LoginScreen({ navigation }) {
       Alert.alert("Erreur", "Veuillez saisir votre téléphone et votre mot de passe.");
       return;
     }
-    if (!(cleanPhone.includes("@") ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanPhone) : isValidPhone(cleanPhone))) {
-      Alert.alert("Erreur", "numéro de téléphone invalide.");
+    if (!isValidPhone(cleanPhone)) {
+      Alert.alert("Erreur", "Numéro de téléphone invalide.");
       return;
     }
 
     submitting.current = true;
     setLoading(true);
     try {
-      // Try each possible pseudo-email until one matches an account.
-      // ASSUMPTION: loginUser(email, password). If your loginUser takes the
-      // phone number instead, change `loginUser(email, password)` accordingly.
+      // Phone accounts use a generated Firebase email ID internally.
       let user = null;
       let lastErr = null;
 
-      for (const email of (cleanPhone.includes("@") ? [cleanPhone.toLowerCase()] : pseudoEmailCandidates(cleanPhone))) {
+      for (const email of pseudoEmailCandidates(cleanPhone)) {
         try {
           user = await loginUser(email, password);
           break;
@@ -190,7 +188,7 @@ export default function LoginScreen({ navigation }) {
               onTargetChange={setActiveCoachTarget}
             />
 
-            <Text style={styles.label}>Téléphone</Text>
+            <Text style={styles.label}>Numéro de téléphone</Text>
             <TextInput
               ref={(node) => {
                 loginCoachTargetsRef.current.phone = node;
@@ -198,7 +196,7 @@ export default function LoginScreen({ navigation }) {
               style={[styles.input, activeCoachTarget === "phone" && styles.inputGuided]}
               value={phone}
               onChangeText={setPhone}
-              placeholder="Numéro de téléphone"
+              placeholder="0612345678"
               placeholderTextColor={theme.textMuted}
               keyboardType="phone-pad"
               autoCapitalize="none"

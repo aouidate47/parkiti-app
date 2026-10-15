@@ -62,10 +62,10 @@ const TOUR_STEPS = {
   ],
   login: [
     {
-      label: "Email or phone",
-      message: "Enter your email or phone number here. When you're done, continue to the password field.",
+      label: "Phone number",
+      message: "Enter your phone number here. When you're done, continue to the password field.",
       icon: "car-sport-outline",
-      target: "email",
+      target: "phone",
       advanceOnInputComplete: true,
     },
     {
