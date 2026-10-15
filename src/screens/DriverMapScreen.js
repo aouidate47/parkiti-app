@@ -40,6 +40,8 @@ import {
 
 const OSRM_SERVER_URL            = "https://router.project-osrm.org";
 const OFF_ROUTE_THRESHOLD_METERS = 50;
+const OFF_ROUTE_CONFIRMATIONS    = 2;
+const ROUTE_REROUTE_COOLDOWN_MS  = 30000;
 const ARRIVAL_WALK_THRESHOLD_M   = 80; 
 
 const MOROCCO_BOUNDS = {
@@ -272,7 +274,9 @@ export default function DriverMapScreen({ navigation, route }) {
   const routeCoordsRef       = useRef([]);
   const minutesLeftRef       = useRef(null);
   const lastSpokenMinute     = useRef(null);
-  const offRouteWarningRef   = useRef(false);
+  const rerouteInFlightRef   = useRef(false);
+  const offRouteSamplesRef   = useRef(0);
+  const lastRerouteAtRef     = useRef(0);
   const soundRef             = useRef(null);
   const destinationCoordsRef = useRef(null); 
   const liveArrivedRef       = useRef(false);
@@ -753,7 +757,10 @@ useEffect(() => {
     locationTrackerRef.current?.stop("heading");
     locationTrackerRef.current?.stop("navigation");
     if (headingWatcherRef.current) { headingWatcherRef.current.remove(); headingWatcherRef.current = null; }
-    navigationLotRef.current = lot; setIsNavigating(true); setSelectedLot(lot); offRouteWarningRef.current = false;
+    navigationLotRef.current = lot; setIsNavigating(true); setSelectedLot(lot);
+    rerouteInFlightRef.current = false;
+    offRouteSamplesRef.current = 0;
+    lastRerouteAtRef.current = 0;
     setWalkingInfo(null);
     traveledPathRef.current = []; setTraveledPath([]);
 
@@ -798,16 +805,26 @@ useEffect(() => {
           lotName: lot.name,
           driverName: driverName || null,
         });
-        const dist = distanceFromRoute(coords, routeCoordsRef.current);
-        if (dist > OFF_ROUTE_THRESHOLD_METERS && !offRouteWarningRef.current) {
-          offRouteWarningRef.current = true; playBeep();
+        const hasRoute = routeCoordsRef.current.length > 1;
+        const distanceToRoute = hasRoute ? distanceFromRoute(coords, routeCoordsRef.current) : 0;
+        offRouteSamplesRef.current = hasRoute && distanceToRoute > OFF_ROUTE_THRESHOLD_METERS
+          ? offRouteSamplesRef.current + 1
+          : 0;
+        const cooldownElapsed = now - lastRerouteAtRef.current >= ROUTE_REROUTE_COOLDOWN_MS;
+        if (offRouteSamplesRef.current >= OFF_ROUTE_CONFIRMATIONS && cooldownElapsed && !rerouteInFlightRef.current) {
+          rerouteInFlightRef.current = true;
+          offRouteSamplesRef.current = 0;
+          lastRerouteAtRef.current = now;
+          playBeep();
           darijaMode ? speak("خرجتي من الطريق، كنحسبو من جديد", true) : speak("Vous vous êtes écarté de l'itinéraire. Recalcul en cours.");
           setIsRerouting(true);
-          if (navigationLotRef.current) await fetchRoute(navigationLotRef.current, coords, false);
-          setIsRerouting(false);
-          setTimeout(() => { offRouteWarningRef.current = false; }, 10000);
+          try {
+            if (navigationLotRef.current) await fetchRoute(navigationLotRef.current, coords, false);
+          } finally {
+            rerouteInFlightRef.current = false;
+            if (mountedRef.current) setIsRerouting(false);
+          }
         }
-        if (navigationLotRef.current && !offRouteWarningRef.current) fetchRoute(navigationLotRef.current, coords, true);
         if (isFollowingCameraRef.current) {
           mapRef.current?.animateCamera(
             { center: coords, heading: safeHeading, pitch: 60, zoom: 18, altitude: 400 },
@@ -834,7 +851,9 @@ useEffect(() => {
     Speech.stop();
     setIsNavigating(false); setRouteCoords([]); routeCoordsRef.current = [];
     setDistance(null); setDuration(null); setMinutesLeft(null);
-    navigationLotRef.current = null; offRouteWarningRef.current = false;
+    navigationLotRef.current = null;
+    rerouteInFlightRef.current = false;
+    offRouteSamplesRef.current = 0;
     clearLiveLocation(driverUid);
     setIsFollowingCamera(true); isFollowingCameraRef.current = true; 
     if (userLocationRef.current) mapRef.current?.animateToRegion({ ...userLocationRef.current, latitudeDelta: 0.02, longitudeDelta: 0.02 }, 600);
