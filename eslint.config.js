@@ -1,22 +1,17 @@
-import js from '@eslint/js'
-import globals from 'globals'
-import reactHooks from 'eslint-plugin-react-hooks'
-import reactRefresh from 'eslint-plugin-react-refresh'
-import tseslint from 'typescript-eslint'
-import { defineConfig, globalIgnores } from 'eslint/config'
-
-export default defineConfig([
-  globalIgnores(['dist']),
+const globals = require('globals');
+module.exports = [
+  { ignores: ['node_modules/**','parking-api/node_modules/**','functions/node_modules/**','.expo/**','dist/**','**/*.local.*'] },
   {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      js.configs.recommended,
-      tseslint.configs.recommended,
-      reactHooks.configs.flat.recommended,
-      reactRefresh.configs.vite,
-    ],
+    files: ['**/*.js','**/*.cjs'],
     languageOptions: {
-      globals: globals.browser,
+      ecmaVersion: 'latest', sourceType: 'commonjs',
+      globals: { ...globals.node },
+      parserOptions: { ecmaFeatures: { jsx: true } },
     },
+    rules: { 'no-undef':'error', 'no-unreachable':'error', 'no-dupe-args':'error', 'no-dupe-keys':'error', 'valid-typeof':'error' },
   },
-])
+  {
+    files: ['App.js','src/**/*.js'],
+    languageOptions: { sourceType:'module', globals:{...globals.browser,...globals.node,__DEV__:'readonly'} },
+  },
+];

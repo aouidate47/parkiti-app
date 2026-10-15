@@ -45,6 +45,15 @@ const TYPE_COLORS = {
 
 // ─── HELPERS ─────────────────────────────────────────────────────────────────
 
+// Older saved notifications may include emoji in their text. The icon badge
+// represents the notification type, so keep the displayed wording emoji-free.
+function notificationText(value) {
+  return String(value ?? "")
+    .replace(/(?:\p{Extended_Pictographic}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?)*|\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3)/gu, "")
+    .replace(/ {2,}/g, " ")
+    .trim();
+}
+
 function timeAgo(timestamp, t) {
   if (!timestamp) return "";
   const now  = Date.now();
@@ -78,10 +87,10 @@ function NotifItem({ notif, onRead, styles, t }) {
 
       <View style={styles.notifBody}>
         <View style={styles.notifTop}>
-          <Text style={styles.notifTitle} numberOfLines={1}>{notif.title}</Text>
+          <Text style={styles.notifTitle} numberOfLines={1}>{notificationText(notif.title)}</Text>
           <Text style={styles.notifTime}>{timeAgo(notif.createdAt, t)}</Text>
         </View>
-        <Text style={styles.notifMessage} numberOfLines={2}>{notif.message}</Text>
+        <Text style={styles.notifMessage} numberOfLines={2}>{notificationText(notif.message)}</Text>
       </View>
 
       {!notif.read && <View style={[styles.dot, { backgroundColor: color }]} />}
@@ -171,7 +180,8 @@ export default function NotificationScreen({ navigation }) {
       {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
-          <Text style={styles.backBtnText}>‹ {t.back}</Text>
+          <Ionicons name="chevron-back" size={20} color={theme.brandAccent} />
+          <Text style={styles.backBtnText}>{t.back}</Text>
         </TouchableOpacity>
         <View style={styles.headerCenter}>
           <Text style={styles.headerTitle}>{t.notificationsTitle}</Text>
@@ -234,7 +244,7 @@ const makeStyles = (T) => StyleSheet.create({
     padding: 20, paddingTop: 52,
     backgroundColor: T.bg,
   },
-  backBtn:      { borderRadius: 12, paddingVertical: 8, paddingHorizontal: 14 },
+  backBtn:      { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: 12, paddingVertical: 8, paddingHorizontal: 14 },
   backBtnText:  { color: T.brandAccent, fontWeight: "700", fontSize: 15 },
   headerCenter: { flexDirection: "row", alignItems: "center", gap: 8 },
   headerTitle:  { color: T.text, fontSize: 20, fontWeight: "900" },
@@ -271,7 +281,6 @@ const makeStyles = (T) => StyleSheet.create({
     width: 44, height: 44, borderRadius: 12,
     alignItems: "center", justifyContent: "center",
   },
-  iconText: { fontSize: 20 },
 
   notifBody: { flex: 1 },
   notifTop:  { flexDirection: "row", justifyContent: "space-between", marginBottom: 3 },
@@ -283,7 +292,6 @@ const makeStyles = (T) => StyleSheet.create({
 
   // Empty / loading
   center:     { flex: 1, alignItems: "center", justifyContent: "center", padding: 40 },
-  emptyIcon:  { fontSize: 52, marginBottom: 16 },
   emptyTitle: { color: T.text, fontSize: 17, fontWeight: "800", marginBottom: 8 },
   emptySub:   { color: T.textMuted, fontSize: 13, textAlign: "center", lineHeight: 20 },
 

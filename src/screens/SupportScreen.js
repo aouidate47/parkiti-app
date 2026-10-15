@@ -79,7 +79,7 @@ export default function SupportScreen({ navigation }) {
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.quickBtn}
-            onPress={() => Linking.openURL("mailto:support@park.ma")}
+            onPress={() => Linking.openURL("mailto:support@parkiti.app")}
           >
             <Ionicons name="mail-outline" size={26} color={theme.brandAccent} style={styles.quickIcon} />
             <Text style={styles.quickLabel}>Email</Text>

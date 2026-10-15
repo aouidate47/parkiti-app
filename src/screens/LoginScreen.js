@@ -8,13 +8,14 @@
 //  "email" en interne. On reconstruit le même pseudo-email à partir du
 //  numéro de téléphone saisi ici pour que loginUser() trouve le bon compte.
 //  Si vous passez un jour à une auth téléphone native, remplacez
-//  pseudoEmailFromPhone + loginUser par votre flux téléphone.
+//  pseudoEmailCandidates + loginUser par votre flux téléphone.
 // ─────────────────────────────────────────────
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef } from "react";
 import {
   View,
   Text,
+  ScrollView,
   TextInput,
   TouchableOpacity,
   StyleSheet,
@@ -29,47 +30,99 @@ import {
 import { loginUser, getUserProfile, logoutUser } from "../services/auth";
 import { SHADOW, useTheme } from "../config/theme";
 import { isValidPhone, pseudoEmailCandidates } from "../utils/phone";
+import { ParkiTutorialLauncher } from "../components/ParkiTutorial";
+
+// Errors that mean "this pseudo-email is not the right account" → try next candidate
+const WRONG_ACCOUNT = [
+  "auth/invalid-credential",
+  "auth/user-not-found",
+  "auth/wrong-password",
+  "auth/invalid-email",
+];
+
+const friendlyError = (e) => {
+  switch (e?.code) {
+    case "auth/invalid-credential":
+    case "auth/user-not-found":
+    case "auth/wrong-password":
+      return "Email, numéro ou mot de passe incorrect.";
+    case "auth/too-many-requests":
+      return "Trop de tentatives. Réessayez plus tard.";
+    case "auth/network-request-failed":
+      return "Problème de connexion. Vérifiez votre réseau.";
+    case "auth/user-disabled":
+      return "Ce compte a été désactivé.";
+    default:
+      return e?.message || "Une erreur est survenue. Réessayez.";
+  }
+};
 
 export default function LoginScreen({ navigation }) {
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [completedCoachInput, setCompletedCoachInput] = useState(null);
+  const [activeCoachTarget, setActiveCoachTarget] = useState(null);
+  const submitting = useRef(false);
+  const passwordInputRef = useRef(null);
+  const loginRootRef = useRef(null);
+  const loginCoachTargetsRef = useRef({});
+  const coachInputTokenRef = useRef(0);
 
   const theme = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
 
+  const markCoachInputComplete = (field, value) => {
+    if (!value.trim()) return;
+    coachInputTokenRef.current += 1;
+    setCompletedCoachInput({ field, token: coachInputTokenRef.current });
+  };
+
   const handleLogin = async () => {
-    if (!phone || !password) {
-      Alert.alert("Erreur", "Veuillez saisir votre numéro et mot de passe.");
+    if (submitting.current) return;
+    const cleanPhone = phone.trim();
+
+    if (!cleanPhone || !password) {
+      Alert.alert("Erreur", "Veuillez saisir votre téléphone et votre mot de passe.");
       return;
     }
-    if (!isValidPhone(phone)) {
-      Alert.alert("Erreur", "Numéro de téléphone invalide (ex : +212612345678).");
+    if (!(cleanPhone.includes("@") ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanPhone) : isValidPhone(cleanPhone))) {
+      Alert.alert("Erreur", "numéro de téléphone invalide.");
       return;
     }
+
+    submitting.current = true;
     setLoading(true);
     try {
-      const WRONG_ACCOUNT = ["auth/invalid-credential", "auth/user-not-found", "auth/wrong-password", "auth/invalid-email"];
-let user = null;
-let lastErr = null;
-for (const email of pseudoEmailCandidates(phone)) {
-  try {
-    user = await loginUser(email, password);
-    break;
-  } catch (e) {
-    lastErr = e;
-    if (!WRONG_ACCOUNT.includes(e.code)) break; // lockout, network, throttling: stop trying
-  }
-}
-if (!user) throw lastErr;
+      // Try each possible pseudo-email until one matches an account.
+      // ASSUMPTION: loginUser(email, password). If your loginUser takes the
+      // phone number instead, change `loginUser(email, password)` accordingly.
+      let user = null;
+      let lastErr = null;
+
+      for (const email of (cleanPhone.includes("@") ? [cleanPhone.toLowerCase()] : pseudoEmailCandidates(cleanPhone))) {
+        try {
+          user = await loginUser(email, password);
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (!WRONG_ACCOUNT.includes(e.code)) break; // lockout, network, throttling: stop
+        }
+      }
+
+      if (!user) throw lastErr ?? new Error("Connexion impossible.");
+
+      const token = await user.getIdTokenResult();
+      if (token.claims.emailVerificationRequired && !token.claims.email_verified) return;
       const profile = await getUserProfile(user.uid);
 
       if (!profile) {
+        await logoutUser();
         Alert.alert("Erreur", "Profil utilisateur introuvable.");
         return;
       }
+
       const restUntil = profile.suspendedUntil?.toMillis?.() ?? 0;
-      
       if (restUntil > Date.now()) {
         await logoutUser();
         Alert.alert(
@@ -88,8 +141,10 @@ if (!user) throw lastErr;
         });
       }
     } catch (err) {
-      Alert.alert("Échec de connexion", err.message);
+      console.log("login error:", err?.code, err?.message);
+      Alert.alert("Échec de connexion", friendlyError(err));
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
@@ -97,6 +152,7 @@ if (!user) throw lastErr;
   return (
     <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
       <KeyboardAvoidingView
+        ref={loginRootRef}
         style={styles.container}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
         keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 20}
@@ -104,56 +160,102 @@ if (!user) throw lastErr;
         <View style={styles.decorTop} />
         <View style={styles.decorBottom} />
 
-        <View style={styles.content}>
+        <ScrollView
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.brandBlock}>
-  <View style={styles.logoShadowWrap}>
-    <Image
-      source={require("../../logo/loginlogo.png")}
-      style={styles.brandLogoImage}
-      resizeMode="contain"
-    />
-  </View>
+            <View style={styles.logoShadowWrap}>
+              <Image
+                source={require("../../logo/loginlogo.png")}
+                style={styles.brandLogoImage}
+                resizeMode="contain"
+              />
+            </View>
 
-  <Text style={styles.brandSubtitle}>Trouvez votre place en quelques secondes</Text>
-</View>                     
+            <Text style={styles.brandSubtitle}>Trouvez votre place en quelques secondes</Text>
+          </View>
 
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Bienvenue</Text>
             <Text style={styles.cardDescription}>Accès rapide pour gardiens et conducteurs.</Text>
+            <ParkiTutorialLauncher
+              autoShow
+              tour="login"
+              showButton={false}
+              rootRef={loginRootRef}
+              targetRefs={loginCoachTargetsRef}
+              completedInput={completedCoachInput}
+              onTargetChange={setActiveCoachTarget}
+            />
 
-            <Text style={styles.label}>Numéro de téléphone</Text>
+            <Text style={styles.label}>Téléphone</Text>
             <TextInput
-              style={styles.input}
+              ref={(node) => {
+                loginCoachTargetsRef.current.phone = node;
+              }}
+              style={[styles.input, activeCoachTarget === "phone" && styles.inputGuided]}
               value={phone}
               onChangeText={setPhone}
-              placeholder="+212612345678"
+              placeholder="Numéro de téléphone"
               placeholderTextColor={theme.textMuted}
               keyboardType="phone-pad"
               autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="next"
+              blurOnSubmit={false}
+              onBlur={() => markCoachInputComplete("phone", phone)}
+              onSubmitEditing={() => {
+                markCoachInputComplete("password", phone);
+                passwordInputRef.current?.focus();
+              }}
             />
 
             <Text style={styles.label}>Mot de passe</Text>
             <TextInput
-              style={styles.input}
+              ref={(node) => {
+                passwordInputRef.current = node;
+                loginCoachTargetsRef.current.password = node;
+              }}
+              style={[styles.input, activeCoachTarget === "password" && styles.inputGuided]}
               value={password}
               onChangeText={setPassword}
               placeholder="••••••••"
               placeholderTextColor={theme.textMuted}
               secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              onBlur={() => markCoachInputComplete("password", password)}
+              onSubmitEditing={handleLogin}
+              returnKeyType="go"
             />
 
-            <TouchableOpacity style={styles.button} onPress={handleLogin} disabled={loading}>
+            <TouchableOpacity
+              ref={(node) => { loginCoachTargetsRef.current.submit = node; }}
+              style={[styles.button, loading && { opacity: 0.7 }]}
+              onPress={handleLogin}
+              disabled={loading}
+              activeOpacity={0.85}
+            >
               {loading
-                ? <ActivityIndicator color={theme.brandAccent} />
+                ? <ActivityIndicator color="#0D1117" />
                 : <Text style={styles.buttonText}>SE CONNECTER</Text>
               }
             </TouchableOpacity>
 
-            <TouchableOpacity onPress={() => Alert.alert("Mot de passe oublié", "La réinitialisation du mot de passe n'est pas encore disponible.")}>
+            <TouchableOpacity
+              onPress={() =>
+                Alert.alert(
+                  "Mot de passe oublié",
+                  "La réinitialisation du mot de passe n'est pas encore disponible."
+                )
+              }
+            >
               <Text style={styles.forgotLink}>Mot de passe oublié ?</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity onPress={() => navigation.navigate("Register")}>
+            <TouchableOpacity ref={(node) => { loginCoachTargetsRef.current.register = node; }} onPress={() => navigation.navigate("Register")}>
               <Text style={styles.link}>Pas de compte ? S'inscrire</Text>
             </TouchableOpacity>
           </View>
@@ -161,7 +263,7 @@ if (!user) throw lastErr;
           <Text style={styles.creditText}>
             © 2026 Parkiti · Maroc | All rights reserved.
           </Text>
-        </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </TouchableWithoutFeedback>
   );
@@ -191,16 +293,16 @@ const makeStyles = (T) => StyleSheet.create({
     backgroundColor: T.decorBottom,
   },
   logoShadowWrap: {
-  ...Platform.select({
-    ios: {
-      shadowColor: "#000",
-      shadowOffset: { width: 0, height: 6 },
-      shadowOpacity: 0.35,
-      shadowRadius: 10,
-    },
-    android: {},
-  }),
-  borderRadius: 16,
+    ...Platform.select({
+      ios: {
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.35,
+        shadowRadius: 10,
+      },
+      android: {},
+    }),
+    borderRadius: 16,
   },
   brandLogoImage: {
     width: 200,
@@ -215,9 +317,10 @@ const makeStyles = (T) => StyleSheet.create({
     letterSpacing: 0.5,
   },
   content: {
-    flex: 1,
+    flexGrow: 1,
     justifyContent: "center",
     paddingHorizontal: 24,
+    paddingVertical: 16,
   },
   brandBlock: {
     alignItems: "center",
@@ -248,6 +351,7 @@ const makeStyles = (T) => StyleSheet.create({
     marginBottom: 28,
     lineHeight: 20,
   },
+  inputGuided: { borderColor: T.brandAccent, borderWidth: 2 },
   label: {
     color: T.textMuted,
     fontSize: 13,

@@ -13,16 +13,18 @@
 
 import React, { useState, useRef } from "react";
 import {
-  View, Text, TextInput, TouchableOpacity,
+  View, Text, TextInput, TouchableOpacity, Image,
   StyleSheet, ActivityIndicator, ScrollView,
   KeyboardAvoidingView, Platform, Alert,
   Keyboard, Modal, Switch,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import * as ImagePicker from "expo-image-picker";
 import LocationPickerScreen from "./LocationPickerScreen";
-import { db } from "../config/firebase";
+import { db, storage } from "../config/firebase";
 import { ACCENT, useTheme, COLORS } from "../config/theme";
 import { doc, updateDoc, setDoc } from "firebase/firestore";
+import { ref, uploadBytes } from "firebase/storage";
 import { setPublicProfileLot } from "../services/firestore";
 
 // ── Morocco bounding box (kept for the outside-zone warning, nationwide scope) ──
@@ -192,6 +194,7 @@ export default function GuardSetupScreen({ navigation, route }) {
   const [openTime,   setOpenTime]   = useState("08:00");
   const [closeTime,  setCloseTime]  = useState("22:00");
   const [loading,    setLoading]    = useState(false);
+  const [idPhotos, setIdPhotos] = useState({ recto: null, verso: null });
 
   // ── Pricing (single hourly rate drives everything) ──
   const [pricePerHour, setPricePerHour] = useState("");
@@ -206,6 +209,62 @@ export default function GuardSetupScreen({ navigation, route }) {
   const handleOpenPicker = () => {
     Keyboard.dismiss();
     setPickerVisible(true);
+  };
+
+  const pickIdPhoto = async (side, source) => {
+    try {
+      const permission = source === "camera"
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert("Autorisation requise", "Autorisez l'accès à la caméra ou à la galerie pour ajouter la pièce d'identité.");
+        return;
+      }
+
+      const picker = source === "camera"
+        ? ImagePicker.launchCameraAsync
+        : ImagePicker.launchImageLibraryAsync;
+      const result = await picker({
+        mediaTypes: ["images"],
+        allowsEditing: false,
+        quality: 0.8,
+      });
+      if (result.canceled || !result.assets?.[0]) return;
+
+      const asset = result.assets[0];
+      if (asset.fileSize && asset.fileSize > 10 * 1024 * 1024) {
+        Alert.alert("Image trop volumineuse", "Choisissez une image de moins de 10 Mo.");
+        return;
+      }
+      setIdPhotos((current) => ({
+        ...current,
+        [side]: { uri: asset.uri, mimeType: asset.mimeType || "image/jpeg" },
+      }));
+    } catch {
+      Alert.alert("Erreur", "Impossible d'ouvrir la caméra ou la galerie.");
+    }
+  };
+
+  const chooseIdPhoto = (side) => {
+    const sideLabel = side === "recto" ? "Recto de la CIN" : "Verso de la CIN";
+    Alert.alert(sideLabel, "Prenez une photo ou choisissez une image existante.", [
+      { text: "Prendre une photo", onPress: () => pickIdPhoto(side, "camera") },
+      { text: "Choisir dans la galerie", onPress: () => pickIdPhoto(side, "gallery") },
+      { text: "Annuler", style: "cancel" },
+    ]);
+  };
+
+  const uploadIdPhoto = async (side, photo) => {
+    const response = await fetch(photo.uri);
+    const blob = await response.blob();
+    try {
+      await uploadBytes(ref(storage, `guardIds/${uid}/${side}`), blob, {
+        contentType: photo.mimeType,
+        cacheControl: "private, no-cache",
+      });
+    } finally {
+      blob.close?.();
+    }
   };
 
   // Live preview of a few durations, computed from pricePerHour
@@ -238,6 +297,7 @@ export default function GuardSetupScreen({ navigation, route }) {
 
   const handleSave = async () => {
     if (!termsAccepted) { Alert.alert("Conditions requises", "Vous devez accepter les conditions d'utilisation."); return; }
+    if (!idPhotos.recto || !idPhotos.verso) { Alert.alert("Pièce d'identité requise", "Ajoutez le recto et le verso de votre CIN pour continuer."); return; }
     if (!lotName.trim() || !capacity.trim()) { Alert.alert("Champs requis", "Veuillez entrer le nom et la capacité du parking."); return; }
     const cap = parseInt(capacity, 10);
     if (isNaN(cap) || cap < 1 || cap > 500) { Alert.alert("Capacité invalide", "Entrez un nombre entre 1 et 500."); return; }
@@ -271,6 +331,11 @@ export default function GuardSetupScreen({ navigation, route }) {
   setLoading(true);
   try {
     const lotId = `lot-${uid}`;
+
+    await Promise.all([
+      uploadIdPhoto("recto", idPhotos.recto),
+      uploadIdPhoto("verso", idPhotos.verso),
+    ]);
 
     // 1. Create the parking lot FIRST — this is what the users/{uid}
     //    update rule checks via get(parkingLots/$(lotId)).data.ownerId
@@ -371,6 +436,48 @@ export default function GuardSetupScreen({ navigation, route }) {
                 value={lotZone} onChangeText={setLotZone}
               />
             </View>
+          </View>
+
+          {/* ── Guard identity documents ── */}
+          <SectionHeader icon="card-outline" label="Vérification d'identité" T={T} />
+          <Text style={[s.idPhotoHint, { color: T.textMuted }]}>
+            Ajoutez des photos nettes du recto et du verso de votre CIN. Elles restent privées et accessibles uniquement à vous et à l'équipe de vérification.
+          </Text>
+          <View style={s.idPhotoGrid}>
+            {["recto", "verso"].map((side) => {
+              const photo = idPhotos[side];
+              const isRecto = side === "recto";
+              return (
+                <TouchableOpacity
+                  key={side}
+                  style={[s.idPhotoCard, { backgroundColor: T.bg, borderColor: photo ? `${ACCENT}90` : T.border }]}
+                  onPress={() => chooseIdPhoto(side)}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${photo ? "Remplacer" : "Ajouter"} le ${side} de la CIN`}
+                >
+                  {photo ? (
+                    <Image source={{ uri: photo.uri }} style={s.idPhotoPreview} resizeMode="cover" />
+                  ) : (
+                    <View style={[s.idPhotoPlaceholder, { borderColor: T.border, backgroundColor: T.surface }]}>
+                      <Ionicons name={isRecto ? "person-outline" : "document-text-outline"} size={24} color={ACCENT} />
+                      <Ionicons name="add-circle" size={18} color={ACCENT} style={s.idPhotoAddIcon} />
+                    </View>
+                  )}
+                  <View style={s.idPhotoCardFooter}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[s.idPhotoTitle, { color: T.text }]}>{isRecto ? "Recto" : "Verso"}</Text>
+                      <Text style={[s.idPhotoSub, { color: T.textMuted }]}>{photo ? "Appuyez pour remplacer" : "Ajouter une photo"}</Text>
+                    </View>
+                    <Ionicons name={photo ? "checkmark-circle" : "camera-outline"} size={19} color={photo ? "#47D77A" : ACCENT} />
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <View style={[s.idPrivacyNote, { backgroundColor: `${ACCENT}10`, borderColor: `${ACCENT}25` }]}>
+            <Ionicons name="lock-closed-outline" size={15} color={ACCENT} />
+            <Text style={[s.idPrivacyText, { color: T.textMuted }]}>Documents privés — maximum 10 Mo par photo</Text>
           </View>
 
           {/* ── Horaires ── */}
@@ -557,6 +664,17 @@ const makeStyles = (T) => StyleSheet.create({
   label: { fontSize: 12, fontWeight: "700", marginBottom: 6, marginTop: 14 },
   input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 13, fontSize: 14, borderWidth: 1 },
   row:   { flexDirection: "row", gap: 12 },
+  idPhotoHint: { fontSize: 12, lineHeight: 18, marginTop: 8, marginBottom: 12 },
+  idPhotoGrid: { flexDirection: "row", gap: 12 },
+  idPhotoCard: { flex: 1, minWidth: 0, borderWidth: 1, borderRadius: 16, padding: 10 },
+  idPhotoPlaceholder: { height: 92, borderWidth: 1, borderStyle: "dashed", borderRadius: 11, alignItems: "center", justifyContent: "center", position: "relative" },
+  idPhotoAddIcon: { position: "absolute", right: 8, bottom: 8 },
+  idPhotoPreview: { width: "100%", height: 92, borderRadius: 11, backgroundColor: T.surface },
+  idPhotoCardFooter: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 9 },
+  idPhotoTitle: { fontSize: 13, fontWeight: "800" },
+  idPhotoSub: { fontSize: 10, marginTop: 2 },
+  idPrivacyNote: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 11, padding: 10, marginTop: 10 },
+  idPrivacyText: { flex: 1, fontSize: 11, lineHeight: 16 },
 
   // Pricing
   pricingHint:    { fontSize: 12, lineHeight: 18, marginTop: 8, marginBottom: 4 },

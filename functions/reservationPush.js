@@ -9,7 +9,9 @@ exports.onReservationWritten = onDocumentWritten({document:"reservations/{reserv
   const before=event.data?.before?.data();
   const after=event.data?.after?.data();
   for (const message of reservationMessages(before,after)) {
-    const token=(await db.doc(`users/${message.uid}`).get()).data()?.expoPushToken;
+    const user=(await db.doc(`users/${message.uid}`).get()).data();
+    if (user?.notifPush === false) continue;
+    const token=user?.expoPushToken;
     if (typeof token !== "string" || !/^(ExponentPushToken|ExpoPushToken)\[[^\]]+\]$/.test(token)) continue;
     const key=createHash("sha256").update(`${event.id}:${message.uid}`).digest("hex");
     const delivery=db.doc(`pushDeliveries/${key}`);

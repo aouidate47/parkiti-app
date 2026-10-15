@@ -1,332 +1,148 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isOwner() {
-      return request.auth != null &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner';
+    function signed() { return request.auth != null
+      && (request.auth.token.get('emailVerificationRequired', false) != true
+        || request.auth.token.get('email_verified', false) == true); }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function isOwner() { return signed() && me().role == 'owner'; }
+    function guardFor(lotId) {
+      return signed() && me().role == 'guard' && me().lotId == lotId
+        && get(/databases/$(database)/documents/parkingLots/$(lotId)).data.ownerId == request.auth.uid;
     }
-    function isGuardForLot(lotId) {
-      return request.auth != null
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'guard'
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.lotId == lotId;
+    function participant(r) { return signed() && (r.driverId == request.auth.uid || r.guardId == request.auth.uid); }
+    function validCounters(d) {
+      return d.capacity is int && d.capacity > 0 && d.capacity <= 10000
+        && d.available is int && d.reserved is int && d.occupied is int
+        && d.available >= 0 && d.reserved >= 0 && d.occupied >= 0
+        && d.available + d.reserved + d.occupied == d.capacity;
     }
-
-    // A wallet refund: the user's balance may go UP only by exactly the amount of
-    // one paid wallet reservation, and only if that reservation is cancelled
-    // (refunded: true) in the same write. The reservation must be `paid` before,
-    // so the same reservation can never be refunded twice.
-    function refundOk(userId) {
-      let rid = request.resource.data.lastRefundReservationId;
-      let resPath = /databases/$(database)/documents/reservations/$(rid);
-      return get(resPath).data.driverId == userId
-        && get(resPath).data.status == 'paid'
-        && get(resPath).data.paymentMethod == 'wallet'
-        && get(resPath).data.get('refunded', false) == false
-        && getAfter(resPath).data.status == 'cancelled'
-        && getAfter(resPath).data.refunded == true
-        && math.abs(
-             request.resource.data.walletBalance
-             - (resource.data.walletBalance + get(resPath).data.amount)
-           ) < 0.011;
-    }
-
-    match /waitlist/{docId} {
-      allow create: if request.resource.data.keys().hasAll(['name', 'number', 'role'])
-                    && request.resource.data.name is string
-                    && (request.resource.data.number is string || request.resource.data.number is number)
-                    && request.resource.data.role in ['driver', 'guard'];
-      allow read, update, delete: if false;
-    }
-    match /driverLocations/{driverId} {
-      allow read:  if request.auth != null;
-      allow write: if request.auth != null && request.auth.uid == driverId;
+    match /users/{uid} {
+      allow read: if signed() && (request.auth.uid == uid || isOwner());
+      // Profiles and phone verification are provisioned by the registration API.
+      allow create, delete: if false;
+      allow update: if signed() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','avatarId','avatar','expoPushToken','lotId','lang','notifPush','notifEmail'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 120
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['lotId'])
+          || (me().role == 'guard' && request.resource.data.lotId is string
+            && get(/databases/$(database)/documents/parkingLots/$(request.resource.data.lotId)).data.ownerId == uid));
     }
     match /parkingLots/{lotId} {
-      allow read:   if request.auth != null;
-      allow create: if request.auth != null && request.auth.uid == request.resource.data.ownerId;
-      allow update: if request.auth != null
-        && resource.data.ownerId == request.auth.uid
-        && request.resource.data.ownerId == resource.data.ownerId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'isOnline', 'available', 'occupied', 'reserved', 'lastUpdated', 'lastReservationId'
-        ]);
-
-      // A driver may touch the lot counters only as part of a reservation of their own.
-      allow update: if request.auth != null
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'available', 'occupied', 'reserved', 'lastUpdated', 'lastReservationId'
-        ])
-        && request.resource.data.lastReservationId is string
-        && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId)).data.lotId == lotId
-        && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId)).data.driverId == request.auth.uid
-        && (
-          (
-            // New reservation: one spot taken, AND the reservation document must be
-            // created in this same write (it must not exist before). This stops a user
-            // from reusing an old reservation id to drain the lot's availability.
-            request.resource.data.available == resource.data.available - 1
-            && request.resource.data.reserved == resource.data.reserved + 1
-            && request.resource.data.occupied == resource.data.occupied
-            && !exists(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId))
-            && existsAfter(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId))
-          )
-          ||
-          (
-            // Spot given back because the reservation was cancelled in this same write.
-            request.resource.data.available == resource.data.available + 1
-            && request.resource.data.reserved == resource.data.reserved - 1
-            && request.resource.data.occupied == resource.data.occupied
-            && get(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId)).data.status in ['pending', 'paid']
-            && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.lastReservationId)).data.status == 'cancelled'
-          )
-        );
+      allow read: if signed();
+      allow create: if signed() && me().role == 'guard' && lotId == 'lot-' + request.auth.uid
+        && request.resource.data.keys().hasOnly(['name','occupied','reserved','capacity','available','zone','openTime','closeTime','isOnline','ownerId','ownerName','latitude','longitude','pricing','createdAt'])
+        && request.resource.data.ownerId == request.auth.uid
+        && validCounters(request.resource.data) && request.resource.data.reserved == 0 && request.resource.data.occupied == 0
+        && request.resource.data.isOnline is bool
+        && request.resource.data.name is string && request.resource.data.name.size() <= 120
+        && request.resource.data.latitude is number && request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90
+        && request.resource.data.longitude is number && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180
+        && request.resource.data.pricing.keys().hasOnly(['pricePerHour','dayPrice','reservationFeePercent'])
+        && request.resource.data.pricing.pricePerHour is number && request.resource.data.pricing.pricePerHour > 0
+        && request.resource.data.pricing.pricePerHour <= 10000
+        && (request.resource.data.pricing.dayPrice == null || request.resource.data.pricing.dayPrice is number
+          && request.resource.data.pricing.dayPrice > 0 && request.resource.data.pricing.dayPrice <= 10000)
+        && request.resource.data.pricing.get('reservationFeePercent', 0.2) == 0.2;
+      // Guard adjusts walk-in occupancy; booked capacity is server-owned.
+      allow update: if guardFor(lotId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isOnline','available','occupied','lastUpdated'])
+        && request.resource.data.isOnline is bool && validCounters(request.resource.data)
+        && request.resource.data.lastUpdated == request.time;
       allow delete: if false;
     }
-    match /reservations/{resId} {
-      allow read: if request.auth != null
-        && (resource == null
-          || resource.data.driverId == request.auth.uid
-          || resource.data.guardId == request.auth.uid
-          || isGuardForLot(resource.data.lotId));
-
-      // A driver can only create a reservation for themselves, addressed to the
-      // real owner of the lot, and cannot self-declare it "paid" unless the wallet
-      // balance really goes down by the amount in the same write.
-      allow create: if request.auth != null
-        && request.resource.data.driverId == request.auth.uid
-        && request.resource.data.amount is number
-        && request.resource.data.amount > 0
-        && request.resource.data.guardId ==
-             get(/databases/$(database)/documents/parkingLots/$(request.resource.data.lotId)).data.ownerId
-        && (
-          (request.resource.data.paymentMethod == 'especes'
-            && request.resource.data.status == 'pending')
-          ||
-          (request.resource.data.paymentMethod == 'wallet'
-            && request.resource.data.status == 'paid'
-            && math.abs(
-                 getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance
-                 - (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance
-                    - request.resource.data.amount)
-               ) < 0.011)
-        );
-
-      // Guard confirms a reservation when the customer has already paid or a
-      // cash reservation is being validated by the lot owner.
-      allow update: if request.auth != null
-        && resource.data.guardId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
-        && resource.data.status == "paid"
-        && request.resource.data.status == "confirmed";
-
-      // A guard may decline an uncompleted booking, returning its held space
-      // in the same transaction. Wallet refunds are processed by the server.
-      allow update: if request.auth != null
-        && resource.data.guardId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
-        && resource.data.status in ['pending', 'paid']
-        && request.resource.data.status == 'cancelled'
-        && getAfter(/databases/$(database)/documents/parkingLots/$(resource.data.lotId)).data.available ==
-             get(/databases/$(database)/documents/parkingLots/$(resource.data.lotId)).data.available + 1
-        && getAfter(/databases/$(database)/documents/parkingLots/$(resource.data.lotId)).data.reserved ==
-             get(/databases/$(database)/documents/parkingLots/$(resource.data.lotId)).data.reserved - 1;
-
-      allow update: if request.auth != null
-        && resource.data.guardId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
-        && resource.data.status == "pending"
-        && request.resource.data.status == "awaiting_driver_confirmation"
-        && request.resource.data.paymentMethod == "especes";
-      allow update: if request.auth != null
-        && resource.data.driverId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
-        && resource.data.status == "awaiting_driver_confirmation"
-        && (request.resource.data.status == "paid" || request.resource.data.status == "disputed");
-      allow update: if request.auth != null
-        && resource.data.driverId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
-        && resource.data.status == request.resource.data.status;
-      // Driver cancels their own reservation (only status/paymentLog may change,
-      // so the client can never set `refunded` through this rule).
-      allow update: if request.auth != null
-        && resource.data.driverId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog'])
-        && resource.data.status in ['pending', 'paid']
-        && request.resource.data.status == 'cancelled';
-
-      // Driver cancels a PAID wallet reservation and is refunded in the same write.
-      allow update: if request.auth != null
-        && resource.data.driverId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentLog', 'refunded'])
-        && resource.data.status == 'paid'
-        && resource.data.paymentMethod == 'wallet'
-        && resource.data.get('refunded', false) == false
-        && request.resource.data.status == 'cancelled'
-        && request.resource.data.refunded == true
-        && math.abs(
-             getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance
-             - (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance
-                + resource.data.amount)
-           ) < 0.011;
-
-      // Driver taps "I arrived": only driverArrivedAt may be added, once, on a live reservation.
-      allow update: if request.auth != null
-        && resource.data.driverId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driverArrivedAt'])
-        && resource.data.get('driverArrivedAt', null) == null
-        && resource.data.status in ['pending', 'paid', 'confirmed', 'awaiting_driver_confirmation'];
-
-      allow delete: if false;
+    match /reservations/{rid} {
+      allow read: if signed() && (resource == null || participant(resource.data) || guardFor(resource.data.lotId));
+      allow write: if false;
     }
-    match /walletTransactions/{txnId} {
-      allow read:   if request.auth != null && (request.auth.uid == resource.data.userId || isOwner());
-
-      // Clients can only record a wallet PAYMENT that belongs to a reservation of
-      // their own created in the same write. Top-ups are written by the server
-      // (Admin SDK) and can never be created from the app.
-      allow create: if request.auth != null
-        && request.auth.uid == request.resource.data.userId
-        && request.resource.data.type == 'payment'
-        && request.resource.data.method == 'wallet'
-        && request.resource.data.amount is number
-        && request.resource.data.amount < 0
-        && request.resource.data.reservationId is string
-        && existsAfter(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId))
-        && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.driverId == request.auth.uid
-        && request.resource.data.amount ==
-             -getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.amount;
-
-      // Ledger line for a refund, tied to a reservation cancelled in the same write.
-      allow create: if request.auth != null
-        && request.auth.uid == request.resource.data.userId
-        && request.resource.data.type == 'refund'
-        && request.resource.data.method == 'wallet'
-        && request.resource.data.reservationId is string
-        && get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.driverId == request.auth.uid
-        && get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.status == 'paid'
-        && getAfter(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.status == 'cancelled'
-        && request.resource.data.amount ==
-             get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.amount;
-
-      allow update, delete: if false;
+    match /walletTransactions/{id} {
+      allow read: if signed() && (resource.data.userId == request.auth.uid || isOwner());
+      allow write: if false;
     }
-    match /users/{userId} {
-      allow read:  if request.auth != null && (request.auth.uid == userId || isOwner());
-
-      // New accounts start with no money and no lot. walletBalance can only be
-      // raised by the server; lotId is linked later through the update rule below.
-      allow create: if request.auth != null
-        && request.auth.uid == userId
-        && request.resource.data.role in ['driver', 'guard']
-        && (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0)
-        && (!('lotId' in request.resource.data)
-            || request.resource.data.lotId == null
-            || request.resource.data.lotId == '');
-
-      // Profile fields. lotId may only be set to a lot the user actually owns.
-      allow update: if request.auth != null
-        && request.auth.uid == userId
-        && request.resource.data.role == resource.data.role
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'avatarId', 'avatar', 'expoPushToken', 'lotId', 'lang'
-        ])
-        && (
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lotId'])
-          || (
-            request.resource.data.lotId is string
-            && get(/databases/$(database)/documents/parkingLots/$(request.resource.data.lotId)).data.ownerId == request.auth.uid
-          )
-        );
-
-      // Spending: the balance can only go down from the client.
-      allow update: if request.auth != null
-        && request.auth.uid == userId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['walletBalance'])
-        && request.resource.data.walletBalance is number
-        && resource.data.walletBalance is number
-        && request.resource.data.walletBalance >= 0
-        && request.resource.data.walletBalance <= resource.data.walletBalance;
-
-      // Refund: balance goes up by exactly one cancelled wallet reservation's amount.
-      allow update: if request.auth != null
-        && request.auth.uid == userId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['walletBalance', 'lastRefundReservationId'])
-        && request.resource.data.lastRefundReservationId is string
-        && request.resource.data.walletBalance is number
-        && resource.data.walletBalance is number
-        && refundOk(userId);
+    match /driverLocations/{uid} {
+      // Explicit sharing with the guard of the destination lot, not every user.
+      allow read: if signed() && (uid == request.auth.uid || guardFor(resource.data.lotId));
+      allow create, update: if signed() && uid == request.auth.uid && me().role == 'driver'
+        && request.resource.data.keys().hasOnly(['lat','lng','heading','status','reservationId','lotId','lotName','driverName','updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lat is number && request.resource.data.lat >= -90 && request.resource.data.lat <= 90
+        && request.resource.data.lng is number && request.resource.data.lng >= -180 && request.resource.data.lng <= 180
+        && (request.resource.data.status == 'idle' && request.resource.data.lotId == null && request.resource.data.reservationId == null
+          || request.resource.data.status == 'navigating' && request.resource.data.reservationId == null
+            && exists(/databases/$(database)/documents/parkingLots/$(request.resource.data.lotId))
+          || request.resource.data.status == 'reservation'
+            && get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.driverId == uid
+            && get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.lotId == request.resource.data.lotId
+            && get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.status in ['pending','paid','awaiting_driver_confirmation','confirmed']);
+      allow delete: if signed() && uid == request.auth.uid;
     }
-
-    // publicProfiles/{uid} — a denormalized, readable-by-anyone-signed-in
-    // subset of a user's data (name, avatar, role, createdAt, ratingSum,
-    // ratingCount, lotId for guards). Exists so a driver and a guard can
-    // view each other's profile/rating after a reservation without the
-    // full users/{uid} doc (phone, pseudo-email, walletBalance, CIN...)
-    // ever being exposed to anyone but its owner.
-    //
-    // Clients may only ever touch name/avatar/lotId here. ratingSum and
-    // ratingCount are excluded from the allowed update keys on purpose —
-    // they can only be written by the onRatingCreated Cloud Function,
-    // which uses the Admin SDK and bypasses these rules entirely.
     match /publicProfiles/{uid} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null && request.auth.uid == uid;
-      allow update: if request.auth != null && request.auth.uid == uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'avatar', 'lotId']);
-      allow delete: if false;
+      allow read: if signed();
+      allow create, delete: if false;
+      allow update: if signed() && uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','avatar','lotId'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 120
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['lotId'])
+          || request.resource.data.lotId == me().lotId);
     }
-
-    // ratings/{reservationId_raterId} — one rating per person per
-    // reservation (see getRatingId() in services/firestore.js). A client
-    // may only create their OWN rating, targeting someone else, with a
-    // valid 1–5 star value. Ratings are immutable once created — no
-    // update/delete — and the aggregate on publicProfiles is computed
-    // server-side, never trusted from the client.
     match /ratings/{ratingId} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null
-        && request.resource.data.raterId == request.auth.uid
-        && request.resource.data.ratedUserId != request.auth.uid
-        && exists(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId))
-        && (get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.driverId == request.auth.uid
-          || get(/databases/$(database)/documents/reservations/$(request.resource.data.reservationId)).data.guardId == request.auth.uid)
-        && request.resource.data.keys().hasAll(['reservationId', 'raterId', 'raterRole','raterName', 'ratedUserId', 'stars'])
-        && request.resource.data.stars is number
-        && request.resource.data.stars >= 1 && request.resource.data.stars <= 5;
+      function validRating() {
+        let d = request.resource.data;
+        let r = get(/databases/$(database)/documents/reservations/$(d.reservationId)).data;
+        return d.keys().hasOnly(['reservationId','raterId','raterRole','raterName','ratedUserId','stars','comment','createdAt'])
+          && participant(r) && r.status in ['paid','confirmed','completed']
+          && d.raterId == request.auth.uid && ratingId == d.reservationId + '_' + request.auth.uid
+          && d.ratedUserId == (r.driverId == request.auth.uid ? r.guardId : r.driverId)
+          && d.raterRole == (r.driverId == request.auth.uid ? 'driver' : 'guard')
+          && d.raterName == me().name
+          && d.stars is int && d.stars >= 1 && d.stars <= 5
+          && (d.comment == null || d.comment is string && d.comment.size() <= 2000)
+          && d.createdAt == request.time;
+      }
+      allow read: if signed();
+      allow create: if signed() && validRating();
       allow update, delete: if false;
     }
-
-    match /notifications/{notifId} {
-      allow read, update: if request.auth != null && request.auth.uid == resource.data.uid;
-      allow create:       if request.auth != null;
-      allow delete:       if false;
+    match /notifications/{id} {
+      allow read: if signed() && resource.data.uid == request.auth.uid;
+      allow update: if signed() && resource.data.uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) && request.resource.data.read == true;
+      allow create, delete: if false;
     }
-    match /guardPresence/{guardId} {
+    match /guardPresence/{uid} {
       allow read: if isOwner();
-      allow write: if request.auth != null
-        && request.auth.uid == guardId
-        && get(/databases/$(database)/documents/users/$(guardId)).data.role == 'guard'
-        && request.resource.data.lotId == get(/databases/$(database)/documents/users/$(guardId)).data.lotId;
+      allow create, update: if signed() && uid == request.auth.uid && guardFor(request.resource.data.lotId)
+        && request.resource.data.keys().hasOnly(['lotId','lastSeen']) && request.resource.data.lastSeen == request.time;
+      allow delete: if signed() && uid == request.auth.uid;
     }
-    match /chats/{reservationId}/messages/{messageId} {
-      allow read, write: if request.auth != null 
-        && exists(/databases/$(database)/documents/reservations/$(reservationId))
-        && (request.auth.uid == get(/databases/$(database)/documents/reservations/$(reservationId)).data.driverId
-        || request.auth.uid == get(/databases/$(database)/documents/reservations/$(reservationId)).data.guardId);
+    match /chats/{rid}/messages/{mid} {
+      function reservation() { return get(/databases/$(database)/documents/reservations/$(rid)).data; }
+      allow read: if participant(reservation());
+      allow create: if participant(reservation())
+        && request.resource.data.keys().hasOnly(['text','senderId','senderName','role','createdAt'])
+        && request.resource.data.senderId == request.auth.uid
+        && request.resource.data.senderName is string && request.resource.data.senderName.size() <= 120
+        && request.resource.data.role == (reservation().driverId == request.auth.uid ? 'driver' : 'guard')
+        && request.resource.data.text is string && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 4000
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
     }
-    match /savedPlaces/{docId} {
-      allow read:   if request.auth != null && request.auth.uid == resource.data.uid;
-      allow create: if request.auth != null && request.auth.uid == request.resource.data.uid;
-      allow delete: if request.auth != null && request.auth.uid == resource.data.uid;
+    match /savedPlaces/{id} {
+      allow read, delete: if signed() && resource.data.uid == request.auth.uid;
+      allow create: if signed() && request.resource.data.uid == request.auth.uid;
       allow update: if false;
     }
-    match /supportTickets/{ticketId} {
-      allow create: if request.auth != null
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.message is string
-        && request.resource.data.message.size() > 0
-        && request.resource.data.message.size() <= 4000;
+    match /supportTickets/{id} {
+      allow create: if signed() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid','email','topic','message','status','createdAt'])
+        && request.resource.data.status == 'open' && request.resource.data.createdAt == request.time
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.topic is string && request.resource.data.topic.size() <= 120
+        && request.resource.data.message is string && request.resource.data.message.size() > 0 && request.resource.data.message.size() <= 4000;
       allow read, update, delete: if isOwner();
     }
+    // Public waitlist intake needs a rate-limited backend before it can be reopened.
+    match /waitlist/{id} { allow read, write: if false; }
+    match /{document=**} { allow read, write: if false; }
   }
 }

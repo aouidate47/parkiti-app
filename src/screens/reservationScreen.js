@@ -1,3 +1,5 @@
+import WalletCard from '../components/WalletCard';
+import { useWalletDisplay } from '../services/walletDisplay';
 // ─────────────────────────────────────────────
 //  RESERVATION SCREEN — PARKITI  (Fixed Layout, No Scroll)
 //  Marrakech Smart Parking — now theme-aware (auto light/dark)
@@ -14,8 +16,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import QRCode from "react-native-qrcode-svg";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { doc, getDoc, updateDoc, addDoc, collection, serverTimestamp, onSnapshot, arrayUnion } from "firebase/firestore";
-import { getAuth } from "firebase/auth";
-import { db } from "../config/firebase";
+import { auth, db } from "../config/firebase";
 import { API_BASE_URL } from "../config/api";
 import { useTheme } from "../config/theme";
 import { useT } from "../config/i18n";
@@ -46,7 +47,7 @@ const CONFIRM_TIMEOUT_MS = 90000;
 const getLotPricing = (lot) => {
   const p = lot?.pricing || {};
   return {
-    basePricePerHour: p.pricePerHour ?? lot?.pricePerHour ?? p.basePricePerHour ?? 5,
+    basePricePerHour: p.pricePerHour ?? lot?.pricePerHour ?? p.basePricePerHour ?? p['1h'] ?? lot?.normalPrice ?? 5,
     dayCapPrice: p.dayPrice ?? lot?.dayPrice ?? p.dayCapPrice ?? 25,
     reservationFeePercent: p.reservationFeePercent ?? 0.20, // 20% markup
   };
@@ -103,125 +104,6 @@ function ParkingGrid() {
   return (
     <View style={gridStyles.wrapper}>
       <Image source={PARKING_CLOSED_IMG} style={gridStyles.centerImage} resizeMode="contain" />
-    </View>
-  );
-}
-
-// Detects whether a theme background is dark, using relative luminance,
-// so the wallet shadow can adapt (black shadow on light bg, lime glow on dark bg)
-// without depending on a specific theme object shape.
-function isColorDark(hex) {
-  if (!hex || typeof hex !== "string") return false;
-  let c = hex.replace("#", "");
-  if (c.length === 3) c = c.split("").map((ch) => ch + ch).join("");
-  if (c.length !== 6) return false;
-  const r = parseInt(c.slice(0, 2), 16);
-  const g = parseInt(c.slice(2, 4), 16);
-  const b = parseInt(c.slice(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance < 0.5;
-}
-
-// ─── Lime Wallet Card (always lime brand card — not theme-dependent) ──
-function WalletCard({ balance, lastFour = "6346", onPress }) {
-  const theme = useTheme();
-  const t = useT();
-  const isDark = isColorDark(theme.bg);
-  const [showBalance, setShowBalance] = useState(true);
-  const hintOpacity = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(hintOpacity, {
-          toValue: 0.25,
-          duration: 900,
-          useNativeDriver: true,
-        }),
-        Animated.timing(hintOpacity, {
-          toValue: 1,
-          duration: 900,
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, []);
-
-  return (
-    <View style={walletStyles.wrapper}>
-      <View style={[walletStyles.shadowWrapper, isDark && walletStyles.shadowWrapperDark]}>
-        <View style={[walletStyles.contactShadowWrapper, isDark && walletStyles.contactShadowWrapperDark]}>
-        <View style={walletStyles.card}>
-
-
-        <View style={walletStyles.topRow}>
-  <View style={walletStyles.logoWrap}>
-    <Image
-      source={require("../../logo/walletlogo.png")}
-      style={walletStyles.logoImage}
-      resizeMode="contain"
-    />
-  </View>
-
-  <View style={walletStyles.cmiWrap}>
-    <Image
-      source={require("../../logo/cmi.png")}
-      style={walletStyles.cmiLogo}
-      resizeMode="contain"
-    />
-  </View>
-</View>
-
-        <View style={walletStyles.balanceRow}>
-          <Text style={walletStyles.soldeLabel}>{t.balanceLabel}</Text>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text style={walletStyles.balanceText}>
-              {showBalance ? `${balance.toFixed(0)} DH` : "*******"}
-            </Text>
-            <TouchableOpacity
-              onPress={() => setShowBalance((v) => !v)}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            >
-              <Ionicons
-                name={showBalance ? "eye-outline" : "eye-off-outline"}
-                size={16}
-                color="#000"
-              />
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        <View style={walletStyles.detailsPill}>
-          <View style={walletStyles.detailItem}>
-            <Text style={walletStyles.detailLabel}>{t.cardNumberLabel}</Text>
-            <Text style={walletStyles.detailValue}>.... {lastFour}</Text>
-          </View>
-          <View style={walletStyles.detailDivider} />
-          <View style={walletStyles.detailItem}>
-            <Text style={walletStyles.detailLabel}>{t.expLabel}</Text>
-            <Text style={walletStyles.detailValue}>.. / ..</Text>
-          </View>
-          <View style={walletStyles.detailDivider} />
-          <View style={walletStyles.detailItem}>
-            <Text style={walletStyles.detailLabel}>{t.cvvLabel}</Text>
-            <Text style={walletStyles.detailValue}>...</Text>
-          </View>
-        </View>
-        </View>
-        </View>
-      </View>
-
-      <TouchableOpacity onPress={onPress} activeOpacity={0.7} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-<Animated.Text
-  style={[
-    walletStyles.hint,
-    { color: theme.isDark ? "#FFFFFF" : theme.textMuted, opacity: hintOpacity },
-  ]}
->          {t.walletHint}
-        </Animated.Text>
-      </TouchableOpacity>
     </View>
   );
 }
@@ -301,184 +183,6 @@ function DurationStepper({ minutes, onChange, hitDailyCap }) {
 }
 
 // ─── Top-Up Sheet ─────────────────────────────
-function TopUpModal({ visible, onClose, onSuccess, uid }) {
-  const theme = useTheme();
-  const t = useT();
-  const sheetStyles = useMemo(() => makeSheetStyles(theme), [theme]);
-
-  const [amount, setAmount] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [session, setSession] = useState(null);     // { gatewayUrl, fields, orderId }
-  const [confirming, setConfirming] = useState(false); // true once we're waiting on the server
-  const [txnStatus, setTxnStatus] = useState(null);    // "pending" | "completed" | "failed"
-
-  // session is cleared once the WebView hits a callback URL, so the order id
-  // is kept in its own state for the confirmation listener.
-  const [pendingOrderId, setPendingOrderId] = useState(null);
-
-  const startPayment = async () => {
-    const amt = parseFloat(amount);
-    if (!amt || amt <= 0) { Alert.alert(t.error, t.invalidAmount); return; }
-    setLoading(true);
-    try {
-      const user = getAuth().currentUser;
-      if (!user) throw new Error("not-signed-in");
-      const token = await user.getIdToken();
-      const res = await fetch(`${API_BASE_URL}/payments/cmi/create-session`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ uid: uid || user.uid, amount: amt }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || t.serverError);
-      setSession(data);
-    } catch (err) {
-      Alert.alert(t.error, t.paymentStartError);
-    } finally { setLoading(false); }
-  };
-
-  // Once the WebView hits either callback URL, stop trusting the URL itself —
-  // just switch to "confirming" and let the Firestore listener decide the outcome.
-  const handleNavChange = (navState) => {
-    if (navState.url.includes("/payments/cmi/success") || navState.url.includes("/payments/cmi/fail")) {
-      setSession(null);
-      setConfirming(true);
-    }
-  };
-
-  useEffect(() => {
-    if (session?.orderId) setPendingOrderId(session.orderId);
-  }, [session]);
-
-  // While confirming, listen for the server (CMI callback route) to update
-  // this transaction's status. Nothing here ever writes walletBalance itself.
-  useEffect(() => {
-    if (!confirming || !pendingOrderId) return;
-    const unsub = onSnapshot(doc(db, "walletTransactions", pendingOrderId), (snap) => {
-      if (!snap.exists()) return;
-      const data = snap.data();
-      setTxnStatus(data.status);
-      if (data.status === "completed") {
-        onSuccess(data.amount); // just tells the parent to re-read walletBalance / show a toast
-        setConfirming(false);
-        setPendingOrderId(null);
-        setAmount("");
-        onClose();
-      } else if (data.status === "failed") {
-        Alert.alert(t.paymentDeclinedTitle, t.paymentDeclinedMsg);
-        setConfirming(false);
-        setPendingOrderId(null);
-      }
-    });
-    return unsub;
-  }, [confirming, pendingOrderId]);
-
-  // Safety net: if the server never answers, don't leave the user stuck on the
-  // "please wait" screen forever.
-  useEffect(() => {
-    if (!confirming) return;
-    const timer = setTimeout(() => {
-      setConfirming(false);
-      setPendingOrderId(null);
-      Alert.alert(
-        t.error,
-        t.confirmationTimeout ?? "Confirmation non reçue. Vérifiez votre solde dans quelques minutes."
-      );
-    }, CONFIRM_TIMEOUT_MS);
-    return () => clearTimeout(timer);
-  }, [confirming]);
-
-  if (!visible) return null;
-
-  // ── Confirming step: waiting on the server, not trusting the WebView URL ──
-  if (confirming) {
-    return (
-      <Modal visible transparent={false} animationType="slide">
-        <SafeAreaView style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <ActivityIndicator size="large" color={LIME} />
-          <Text style={{ color: theme.text, marginTop: 16, fontWeight: "700" }}>
-            {t.confirmingPayment}
-          </Text>
-          <Text style={{ color: theme.textSub, marginTop: 6, fontSize: 12 }}>
-            {t.pleaseWaitDontClose}
-          </Text>
-        </SafeAreaView>
-      </Modal>
-    );
-  }
-
-  // ── WebView step: CMI's own hosted page (unchanged) ──
-  if (session) {
-    const formHtml = `
-      <html><body onload="document.forms[0].submit()">
-        <form method="POST" action="${session.gatewayUrl}">
-          ${Object.entries(session.fields).map(([k, v]) => `<input type="hidden" name="${k}" value="${v}" />`).join("")}
-        </form>
-      </body></html>
-    `;
-    return (
-      <Modal visible transparent={false} animationType="slide" onRequestClose={() => setSession(null)}>
-        <SafeAreaView style={{ flex: 1 }}>
-          <TouchableOpacity onPress={() => setSession(null)} style={{ padding: 16 }}>
-            <Ionicons name="close" size={24} color={theme.text} />
-          </TouchableOpacity>
-          <WebView
-            source={{ html: formHtml }}
-            onNavigationStateChange={handleNavChange}
-            startInLoadingState
-            renderLoading={() => <ActivityIndicator style={{ flex: 1 }} color={LIME} />}
-          />
-        </SafeAreaView>
-      </Modal>
-    );
-  }
-
-  // ── Amount entry step (unchanged) ──
-  return (
-    <Modal visible transparent animationType="none" onRequestClose={onClose}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
-        <TouchableWithoutFeedback onPress={() => { Keyboard.dismiss(); onClose(); }}>
-          <View style={sheetStyles.overlay}>
-            <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-              <Animated.View style={sheetStyles.sheet}>
-                <View style={sheetStyles.handle} />
-                <Text style={sheetStyles.title}>{t.rechargeWalletTitle}</Text>
-                <View style={sheetStyles.amtRow}>
-                  {[100, 150, 200].map((a) => (
-                    <TouchableOpacity key={a}
-                      style={[sheetStyles.amtBtn, amount === String(a) && sheetStyles.amtBtnActive]}
-                      onPress={() => setAmount(String(a))}>
-                      <Text style={[sheetStyles.amtBtnText, amount === String(a) && { color: "#000" }]}>{a} DH</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-                <View style={sheetStyles.inputRow}>
-                  <Text style={sheetStyles.prefix}>DH</Text>
-                  <TextInput style={sheetStyles.input} value={amount} onChangeText={setAmount}
-                    keyboardType="numeric" placeholder={t.otherAmountPlaceholder} placeholderTextColor={theme.textSub} />
-                </View>
-                <View style={sheetStyles.secureRow}>
-                  <Ionicons name="shield-checkmark" size={13} color={LIME} />
-                  <Text style={sheetStyles.secureText}>{t.securePaymentCmi}</Text>
-                </View>
-                <TouchableOpacity style={[sheetStyles.confirmBtn, loading && { opacity: 0.6 }]}
-                  onPress={startPayment} disabled={loading} activeOpacity={0.85}>
-                  {loading ? <ActivityIndicator color="#000" /> : (
-                    <Text style={sheetStyles.confirmText}>{t.rechargeAmountBtn(amount)}</Text>
-                  )}
-                </TouchableOpacity>
-              </Animated.View>
-            </TouchableWithoutFeedback>
-          </View>
-        </TouchableWithoutFeedback>
-      </KeyboardAvoidingView>
-    </Modal>
-  );
-}
-
 // ─────────────────────────────────────────────
 //  MAIN SCREEN
 // ─────────────────────────────────────────────
@@ -502,24 +206,18 @@ export default function ReservationScreen({ navigation, route }) {
   const [reservationId,   setReservationId]   = useState(null);
   const [walletBalance,   setWalletBalance]   = useState(0);
   const [loadingWallet,   setLoadingWallet]   = useState(true);
-  const [showTopUp,       setShowTopUp]       = useState(false);
   const [awaitingConfirm, setAwaitingConfirm] = useState(false);
 
 
-  const auth = getAuth();
   const uid  = auth.currentUser?.uid || driverId || "anonymous";
+  const { display } = useWalletDisplay(uid);
+
+  useEffect(() => onSnapshot(doc(db, 'users', uid), snap => {
+    setWalletBalance(Number(snap.data()?.walletBalance || 0));
+    setLoadingWallet(false);
+  }, () => setLoadingWallet(false)), [uid]);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const snap = await getDoc(doc(db, "users", uid));
-        if (snap.exists()) setWalletBalance(snap.data().walletBalance || 0);
-      } catch (e) { console.warn(e); }
-      finally { setLoadingWallet(false); }
-    })();
-  }, [uid]);
-
-    useEffect(() => {
     if (!ticket || ticket.paymentMethod !== "especes" || !reservationId) return;
     const unsub = onSnapshot(doc(db, "reservations", reservationId), (snap) => {
       if (!snap.exists()) return;
@@ -547,51 +245,35 @@ export default function ReservationScreen({ navigation, route }) {
   );
   const total = costBreakdown.total;
 
-  const handleTopUpSuccess = useCallback(async (amt) => {
-  try {
-    const snap = await getDoc(doc(db, "users", uid));
-    if (snap.exists()) setWalletBalance(snap.data().walletBalance || 0);
-  } catch (e) { console.warn(e); }
-  Alert.alert(t.walletToppedUpTitle, t.walletToppedUpMsg(amt));
-}, [uid, t]);
-
+  const bookingRequest = useRef(null);
   const handleConfirm = async () => {
+    if (loading) return;
     if (!lot)          { Alert.alert(t.error, t.noLotSelected); return; }
     const amount = total;
     if (paymentMethod === "wallet" && walletBalance < amount) {
       Alert.alert(t.insufficientBalance,
         t.missingAmountAlert((amount - walletBalance).toFixed(2)),
-        [{ text: t.rechargeBtn, onPress: () => setShowTopUp(true) }, { text: t.cancel, style: "cancel" }]
+        [{ text: t.rechargeBtn, onPress: () => navigation.navigate("WalletCard") }, { text: t.cancel, style: "cancel" }]
       );
       return;
     }
     setLoading(true);
     try {
-      const ticketCode = `PKT-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
-      const now = new Date();
-      const timeStr = now.toLocaleString("fr-FR");
-      const navMin = routeDurationMinutes ?? null;
-      const estArr = navMin ? new Date(now.getTime() + (navMin + 20) * 60000).toLocaleString("fr-FR") : "Inconnue";
-
-      const resId = await createReservation({
-        ticketCode, spotNumber: selectedSpot,
-        lotId: lot?.id || "unknown", lotName: lot?.name || t.parking,
-        driverId: uid, driverName: driverName || t.driver,
-        guardId: lot?.ownerId || null,
-        durationMinutes,
-        duration: formatDuration(durationMinutes, t),
-        amount, parkingCost: costBreakdown.parkingCost, reservationFee: costBreakdown.reservationFee,
-        paymentMethod,
-        status: paymentMethod === "wallet" ? "paid" : "pending",
-        estimatedArrival: estArr, time: timeStr,
+      const bookingKey = JSON.stringify([uid, lot.id, durationMinutes, paymentMethod, amount]);
+      if (bookingRequest.current?.key !== bookingKey) {
+        bookingRequest.current = { key: bookingKey, id: doc(collection(db, 'reservations')).id };
+      }
+      // Retain the request ID after ambiguous network failures; retries cannot double-charge.
+      const booking = await createReservation({
+        lotId: lot.id, durationMinutes, paymentMethod,
+        expectedAmount: amount, routeDurationMinutes: routeDurationMinutes ?? null,
+        requestId: bookingRequest.current.id,
       });
-
+      const resId = booking.reservationId;
       const tk = {
-        ticketCode, reservationId: resId, spotNumber: selectedSpot,
-        lotId: lot?.id || "unknown", lotName: lot?.name || t.parking,
-        driverId: uid, driverName: driverName || t.driver,
-        durationMinutes, durationLabel: formatDuration(durationMinutes, t),
-        amount, paymentMethod, time: timeStr, createdAt: now.toISOString(),
+        ...booking, spotNumber: null,
+        durationLabel: formatDuration(booking.durationMinutes, t),
+        createdAt: new Date().toISOString(),
       };
       setReservationId(resId);
       setTicket(tk);
@@ -603,7 +285,7 @@ export default function ReservationScreen({ navigation, route }) {
         } catch (error) { console.warn("Wallet refresh failed after successful booking", error); }
       }
     } catch (err) {
-      Alert.alert(t.error, t.reservationImpossible);
+      Alert.alert(t.error, err.message || t.reservationImpossible);
       console.error(err);
     } finally { setLoading(false); }
   };
@@ -703,7 +385,7 @@ export default function ReservationScreen({ navigation, route }) {
           {loadingWallet ? (
             <ActivityIndicator color={LIME} style={{ marginVertical: 14 }} />
           ) : (
-            <WalletCard balance={walletBalance} lastFour="6346" onPress={() => setShowTopUp(true)} />
+            <WalletCard balance={walletBalance} display={display} onPress={() => navigation.navigate("WalletCard")} />
           )}
         </View>
 
@@ -731,10 +413,7 @@ export default function ReservationScreen({ navigation, route }) {
               <Text style={s.recapKey}>{t.parking}</Text>
               <Text style={s.recapVal} numberOfLines={1}>{lot?.name || "—"}</Text>
             </View>
-            <View style={s.recapRow}>
-              <Text style={s.recapKey}>{t.parking}</Text>
-              <Text style={s.recapVal}>{lot?.name || t.parking}</Text>
-            </View>
+
             <View style={s.recapRow}>
               <Text style={s.recapKey}>{t.duration}</Text>
               <DurationStepper
@@ -765,7 +444,7 @@ export default function ReservationScreen({ navigation, route }) {
           </View>
 
           {paymentMethod === "wallet" && !enough && !loadingWallet && (
-            <TouchableOpacity style={s.warnBanner} onPress={() => setShowTopUp(true)}>
+            <TouchableOpacity style={s.warnBanner} onPress={() => navigation.navigate("WalletCard")}>
               <Ionicons name="warning" size={14} color="#FF4D6A" />
               <Text style={s.warnText}>{t.insufficientBalance} · {t.missingAmount((total - walletBalance).toFixed(2))}</Text>
               <Text style={s.warnLink}>{t.rechargeCta}</Text>
@@ -786,12 +465,6 @@ export default function ReservationScreen({ navigation, route }) {
 
       </ScrollView>
 
-      <TopUpModal
-        visible={showTopUp}
-        onClose={() => setShowTopUp(false)}
-        onSuccess={handleTopUpSuccess}
-        uid={uid}
-      />
     </SafeAreaView>
   );
 }
@@ -881,48 +554,6 @@ const makeToggleStyles = (theme) => StyleSheet.create({
   radioDot:    { width: 9, height: 9, borderRadius: 4.5, backgroundColor: LIME },
 });
 
-const makeSheetStyles = (theme) => StyleSheet.create({
-  overlay:    { flex: 1, backgroundColor: theme.overlay, justifyContent: "flex-end" },
-  sheet: {
-    backgroundColor: theme.surface,
-    borderTopLeftRadius: 30, borderTopRightRadius: 30,
-    padding: 24, paddingBottom: Platform.OS === "ios" ? 44 : 32,
-    borderTopWidth: 1, borderColor: theme.border,
-  },
-  handle:     { width: 40, height: 4, borderRadius: 2, backgroundColor: theme.borderMid, alignSelf: "center", marginBottom: 20 },
-  title:      { color: theme.text, fontSize: 18, fontWeight: "800", marginBottom: 20 },
-  amtRow:     { flexDirection: "row", gap: 10, marginBottom: 12 },
-  amtBtn: {
-    flex: 1, backgroundColor: theme.surfaceAlt, borderRadius: 12,
-    paddingVertical: 12, alignItems: "center",
-    borderWidth: 1, borderColor: theme.border,
-  },
-  amtBtnActive: { backgroundColor: LIME, borderColor: LIME },
-  amtBtnText:   { color: theme.textMuted, fontWeight: "700", fontSize: 14 },
-  inputRow: {
-    flexDirection: "row", alignItems: "center",
-    backgroundColor: theme.surfaceAlt, borderRadius: 14,
-    paddingHorizontal: 16, paddingVertical: 12,
-    borderWidth: 1, borderColor: theme.border, marginBottom: 14,
-  },
-  prefix:     { color: LIME, fontWeight: "800", fontSize: 16, marginRight: 10 },
-  input:      { flex: 1, color: theme.text, fontSize: 18, fontWeight: "700" },
-  fieldRow: {
-    flexDirection: "row", alignItems: "center",
-    backgroundColor: theme.surfaceAlt, borderRadius: 14,
-    paddingHorizontal: 14, paddingVertical: 13,
-    borderWidth: 1, borderColor: theme.border, marginBottom: 10,
-  },
-  fieldInput: { flex: 1, color: theme.text, fontSize: 15, fontWeight: "600" },
-  secureRow:  { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 20, marginTop: 4 },
-  secureText: { color: theme.textSub, fontSize: 11 },
-  confirmBtn: {
-    backgroundColor: LIME, borderRadius: 18, paddingVertical: 17,
-    alignItems: "center", justifyContent: "center",
-  },
-  confirmText: { color: "#000", fontWeight: "900", fontSize: 16 },
-});
-
 const makeMainStyles = (theme) => StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.bg },
 
@@ -1008,89 +639,4 @@ const makeMainStyles = (theme) => StyleSheet.create({
   },
   ticketKey: { color: "#888", fontSize: 13 },
   ticketVal: { color: "#101010", fontSize: 13, fontWeight: "700" },
-});
-
-// ─── Wallet Styles (always lime brand card — fixed regardless of theme) ──
-const walletStyles = StyleSheet.create({
-  wrapper: { marginBottom: 0 },
-  shadowWrapper: {
-    borderRadius: 20,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 14 },
-    shadowOpacity: 0.28,
-    shadowRadius: 22,
-    elevation: 16,
-  },
-  shadowWrapperDark: {
-    shadowColor: LIME,
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.45,
-    shadowRadius: 26,
-    elevation: 16,
-  },
-  contactShadowWrapper: {
-    borderRadius: 20,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 6,
-    elevation: 8,
-  },
-  contactShadowWrapperDark: {
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.6,
-    shadowRadius: 8,
-    elevation: 8,
-  },
-    card: {
-    width: "100%",
-    backgroundColor: LIME,
-    borderRadius: 20,
-    padding: 16,
-    paddingBottom: 18,
-    maxHeight: 500,
-    overflow: "hidden",
-  },
-  blob: {
-    position: "absolute",
-    width: 300, height: 300,
-    top: -20,
-    right: -60,
-    opacity: 0.16,
-    transform: [{ rotate: "30deg" }],
-  },
-  topRow:   { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
-  logoWrap: { flexDirection: "row", alignItems: "center", gap: 8 },
-  pLogo:    {
-    width: 34, height: 34,
-    alignItems: "center", justifyContent: "center",
-  },
-  logoImage:   { width: 150, height: 60 },
-  brandName:   { color: "#000", fontFamily: "ArchivoBlack_400Regular", fontSize: 18, letterSpacing: 1 },
-  cmiWrap: {
-    width: 36,
-    height: 36,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  cmiLogo: { width: 60, height: 60,  marginLeft: -30, },
-  balanceRow: {
-    alignItems: "flex-end",
-    marginBottom: 14,
-  },
-  soldeLabel:  { color: "#333", fontSize: 10, lineHeight: 12, fontWeight: "700", letterSpacing: 1, marginBottom: 3 },
-  balanceText: { color: "#000", fontFamily: "Anton_400Regular", fontSize: 25, lineHeight: 30 },
-  detailsPill: {
-    flexDirection: "row",
-    backgroundColor: "rgba(0,0,0,0.18)",
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-  },
-  detailItem:    { flex: 1, alignItems: "center" },
-  detailLabel:   { color: "rgba(0,0,0,0.5)", fontSize: 8, lineHeight: 10, fontWeight: "700", letterSpacing: 0.5, marginBottom: 3 },
-  detailValue:   { color: "rgba(0,0,0,0.7)", fontSize: 12, lineHeight: 14, fontWeight: "700", letterSpacing: 1 },
-  detailDivider: { width: 1, backgroundColor: "rgba(0,0,0,0.2)", marginVertical: 2 },
-  hint: { fontSize: 10, lineHeight: 13, textAlign: "center", marginTop: 8 },
 });

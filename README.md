@@ -1,75 +1,50 @@
-# React + TypeScript + Vite
+# React native + Javascript
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+PARKITI is an Expo mobile app for drivers and parking guards. It supports maps, reservations, cash and wallet payments, QR check-in, chat, ratings, live location, and notifications.
 
-Currently, two official plugins are available:
+## Structure
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- `App.js`, `src/screens`, `src/navigation`: mobile UI and navigation.
+- `src/services`: authenticated API clients and authorized Firestore reads/profile operations.
+- `functions`: retained Cloud Functions implementations, rating aggregates and push notifications; deploying these requires Blaze.
+- `parking-api`: independent Express/Railway Git submodule for reservations, expiry/refunds, registration/OTP, Claude, CMI and owner tools.
+- `firestore.rules`, `firestore.indexes.json`, `firebase.json`: Firebase access controls and deployment configuration.
+- `app.json`, `eas.json`: Expo/native configuration.
+- `tests`: local tests and credential/import scanners.
 
-## React Compiler
+## Local setup
 
-The React Compiler is enabled on this template. See [this documentation](https://react.dev/learn/react-compiler) for more information.
+For a no-cost Expo Go phone test with fictional accounts and local Firebase emulators, follow [PILOT.md](PILOT.md). This mode does not load production environment files or require SMS, Railway or Firebase billing.
 
-Note: This will impact Vite dev & build performances.
+Install the app, Functions and API dependencies separately with `npm ci` in each directory. Functions and API declare Node 24; use that runtime for deployment. Copy each applicable `.env.example` to a local ignored `.env` and supply your own configuration.
 
-## Expanding the ESLint configuration
+Run `npm start` in the root for Expo. Run `npm start` in `parking-api` for Express. The API loads its own `.env`, independently of the shell's working directory, and fails with a configuration message when Admin credentials are missing.
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+Firebase client configuration and Expo `EXPO_PUBLIC_*` values are public. Private Anthropic, Meta, Firebase Admin and CMI credentials belong only in Railway/server settings. Never copy server credentials into the Expo project.
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+The existing Railway URL remains the default client API endpoint; override it with `EXPO_PUBLIC_API_BASE_URL` for a separate environment. Reservations use authenticated HTTP endpoints in parking-api, not Cloud Functions. Deploy the updated standalone API before running this mobile version. Supply server-side Firebase Admin credentials for the same project as the app.
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+Reservations do not require the Firebase Blaze plan. The API checks expired reservations every minute while running and catches up on startup, using the normal Firestore single-field index. Railway availability and hosting charges still apply, as do Firestore quotas. This change does not migrate Cloud Function push delivery, rating aggregation or guard reminders; in-app reservation notifications are written by the API itself.
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+## Security rollout
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Read [SECURITY-REVIEW.md](SECURITY-REVIEW.md) before deploying. This patch intentionally requires coordinated backend, rules and mobile releases: old clients can no longer write reservation/payment records directly.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+New registrations verify a six-digit Meta WhatsApp authentication code and then sign in with the phone number and password. Existing email accounts and legacy phone logins remain supported. Production phone signup requires an approved Meta authentication template and server-side Cloud API settings; set `OTP_ENABLED=true` and keep `OTP_REQUIRED=true` only after testing delivery. Keep Meta tokens and the OTP HMAC secret on the API host, never in Expo. The local pilot uses seeded accounts and does not send OTP messages.
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+CMI top-ups return a safe 503 until the official merchant-specific adapter is implemented and validated. Cash bookings and existing wallet balances remain supported. Do not invent CMI hashes or enable the old placeholder implementation.
+
+## Checks
+
+- `npm run lint`
+- `npm run test:unit`
+- `npm run test:api`
+- `npm run test:workflow` (requires the isolated emulator)
+- `node tests/check-imports.cjs`
+- `node tests/security-scan.cjs --history`
+
+See [tests/README.md](tests/README.md) for test isolation and limitations. Scanners report filenames/categories, never credential values.
+
+## Git repositories
+
+The root and `parking-api` have independent Git histories. Review both working trees. The submodule URL is the actual existing Git remote, not a JavaScript environment expression. Keep the submodule; commit/review it separately only when authorized, then update the parent's gitlink. No commit or deployment is part of these changes.

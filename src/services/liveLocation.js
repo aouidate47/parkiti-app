@@ -1,5 +1,5 @@
 // services/liveLocation.js
-import { doc, setDoc, serverTimestamp } from "firebase/firestore";
+import { doc, setDoc, deleteDoc, serverTimestamp } from "firebase/firestore";
 import { db } from "../config/firebase";
 
 export async function pushLiveLocation(driverId, data) {
@@ -18,11 +18,7 @@ export async function pushLiveLocation(driverId, data) {
 export async function clearLiveLocation(driverId) {
   if (!driverId) return;
   try {
-    await setDoc(
-      doc(db, "driverLocations", driverId),
-      { status: "idle", reservationId: null, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
+    await deleteDoc(doc(db, "driverLocations", driverId));
   } catch (err) {
     console.warn("clearLiveLocation failed:", err);
   }

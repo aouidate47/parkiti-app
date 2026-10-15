@@ -12,12 +12,13 @@ import { auth, db }                   from "../config/firebase";
 import IntrologScreen             from "../screens/SplashScreen";
 import LoginScreen                from "../screens/LoginScreen";
 import RegisterScreen             from "../screens/RegisterScreen";
+import VerifyEmailScreen from '../screens/VerifyEmailScreen';
 import GuardShell                 from "../navigation/GuardShell";        // ← was GuardDashboard
 import GuardSetupScreen           from "../screens/GuardSetupScreen";
 import DriverMapScreen            from "../screens/DriverMapScreen";
 import ReservationScreen          from "../screens/reservationScreen";
+import WalletScreen from '../screens/WalletScreen';
 import RequestDriverHistoryScreen from "../screens/RequestDriverHistoryScreen";
-import AdScreen                   from "../screens/AdScreen";
 import SupportScreen              from "../screens/SupportScreen";
 import SettingsScreen             from "../screens/SettingsScreen";
 import SecurityScreen             from "../screens/SecurityScreen";
@@ -40,6 +41,7 @@ export default function AppNavigator() {
   const [videoReady, setVideoReady] = useState(false);
   const [profileError, setProfileError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+  const [needsVerification,setNeedsVerification] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -51,8 +53,14 @@ export default function AppNavigator() {
       setProfileError(false);
       setUser(null);
       setProfile(null);
+      setNeedsVerification(false);
       try {
         if (currentUser) {
+          const token = await currentUser.getIdTokenResult();
+          if (!active || currentRequest !== requestId) return;
+          if (token.claims.emailVerificationRequired === true && token.claims.email_verified !== true) {
+            setUser(currentUser);setNeedsVerification(true);return;
+          }
           const snap = await getDoc(doc(db, "users", currentUser.uid));
           if (!active || currentRequest !== requestId) return;
           const data = snap.data() ?? {};
@@ -90,25 +98,14 @@ export default function AppNavigator() {
     return <IntrologScreen onVideoEnd={() => setVideoReady(true)} />;
   }
 
+  if (needsVerification) return <VerifyEmailScreen key={user?.uid} onVerified={() => setRetryCount(count => count + 1)} />;
+
   const getInitialRoute = () => {
     if (!user) return "Login";
     if (profile?.role === "guard") {
       return profile?.lotId ? "GuardDashboard" : "GuardSetup";
     }
     return "DriverMap";
-  };
-
-  const getAdParams = () => {
-    if (profile?.role === "guard") {
-      return {
-        nextScreen: "GuardDashboard",
-        params: { profile },
-      };
-    }
-    return {
-      nextScreen: "DriverMap",
-      params: { driverId: user?.uid, driverName: profile?.name },
-    };
   };
 
   return (
@@ -121,14 +118,6 @@ export default function AppNavigator() {
         {/* ── Auth ── */}
         <Stack.Screen name="Login"    component={LoginScreen} />
         <Stack.Screen name="Register" component={RegisterScreen} />
-
-        {/* ── Ad ── */}
-        <Stack.Screen
-          name="AdScreen"
-          component={AdScreen}
-          initialParams={getAdParams()}
-          options={{ gestureEnabled: false }}
-        />
 
         {/* ── Guard — now a single Shell hosting the Home/Reservations/Chat tabs ── */}
         <Stack.Screen
@@ -175,6 +164,9 @@ export default function AppNavigator() {
         />
 
         {/* ── Drawer screens ── */}
+        {/* Keep the route stable while profiles load/change. The drawer filters
+            roles and WalletScreen checks the current Firestore profile itself. */}
+        <Stack.Screen name="WalletCard"           component={WalletScreen}               options={{ headerShown: false }} />
         <Stack.Screen name="Support"              component={SupportScreen}              options={{ headerShown: false }} />
         <Stack.Screen name="Settings"             component={SettingsScreen}             options={{ headerShown: false }} />
         <Stack.Screen name="Security"             component={SecurityScreen}             options={{ headerShown: false }} />

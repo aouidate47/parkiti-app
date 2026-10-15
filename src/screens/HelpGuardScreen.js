@@ -19,6 +19,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { SHADOW, useTheme } from "../config/theme";
+import { ParkiTutorialLauncher } from "../components/ParkiTutorial";
 
 // Enable LayoutAnimation on Android
 if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -187,6 +188,8 @@ export default function HelpGuardScreen({ navigation }) {
             </Text>
           </View>
         </View>
+
+        <ParkiTutorialLauncher style={{ marginBottom: 18 }} />
 
         {/* Topics */}
         {GUARD_TOPICS.map((topic, i) => (
