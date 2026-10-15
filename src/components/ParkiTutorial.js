@@ -13,7 +13,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { createAudioPlayer } from "expo-audio";
 import * as FileSystem from "expo-file-system/legacy";
 import { useTheme } from "../config/theme";
-import ParkiMascot from "./ParkiMascot";
 
 const PIP_WAV_BASE64 = "UklGRvQCAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YdACAADm1WITQrjtpDIbeN3Xbho8q+ivQRtoz9yBJjGV4b9XHlO635o4KHnSz3QoPZzbtVUlWrjYlz4td8rLezE9ktO5YixRqNOkTy9muM6QQjd6w8R+OkGLyLluN02Zyq1iN1ijyaJZOWOrxphSPGywwpBOQHOzvopMRHi0u4ZLR3y1uINMSX60tYJNS36ytIJPTX2ws4RRTXuts4dVTXeps4tZTXOks5BeTm2espVlT2iYsZtsUWKPrqF1VF2GqaZ/WVl8o6mJYVZym6qSaldpkKibdlphhKOigmFceJuljmtbbY+kmHdeZIKen4VmX3WUopFyX2mHnpuAZmN5lZ+OcWJsiJyYgGhleZOcjnRkbYWZmINsZnaOmpB5aGuAlJiIcWhyiJeTgG1qeY2XjXlrbn+RlYh1a3KEk5KDcmx2iJOPf3BueoqTjHxwcH2Mkop6cHJ/jJCIeXBzgI2PhnlxdIGMjoZ5cnWBjI6FeXJ2gIuNhnpzdoCKjIZ7dHZ/iIyHfXV2fYeLh353dnyFioiAeHZ7g4mJgnp3eYGHiYR9eHl+hYiGf3l4fIOHh4J7eHuAhoeEfnp6foSHhYB7enyBhYaDfnp7foOGhYF8e3yAhIWDf3x7foKFhIF+fHx/g4SDgH18fYCDhIJ/fXx+gYODgX99fX+Bg4OBf319f4KDgoF+fX6AgoOCgH9+foCBgoKAf35+gIGCgoB/fn6AgYKCgH9+f3+BgYGBf39/f4CBgYGAf39/gIGBgYB/f3+AgYGBgIB/f4CAgYGAgH9/gICAgYGAgH9/gICAgYCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIA=";
 
@@ -27,7 +26,7 @@ const TOUR_STEPS = {
   general: [
     {
       label: "Welcome",
-      message: "Hi! I'm Parki. Let me show you how PARKITI works.",
+      message: "Welcome! Here's a quick overview of how PARKITI works.",
       icon: "car-sport-outline",
       illustration: "PARKITI",
       illustrationType: "brand",
@@ -64,7 +63,7 @@ const TOUR_STEPS = {
   login: [
     {
       label: "Email or phone",
-      message: "Hi, I'm Parki! Enter your email or phone number here. When you're done, I'll show you the password box.",
+      message: "Enter your email or phone number here. When you're done, continue to the password field.",
       icon: "car-sport-outline",
       target: "email",
       advanceOnInputComplete: true,
@@ -165,7 +164,6 @@ export default function ParkiTutorial({ visible, onComplete, tour = "general", o
   const pipRef = React.useRef(null);
   const pop = React.useRef(new Animated.Value(0.84)).current;
   const travel = React.useRef(new Animated.ValueXY({ x: 0, y: 104 })).current;
-  const [pointingDown, setPointingDown] = useState(false);
   const lastInputToken = React.useRef(0);
   const isTargetedTour = Boolean(targetRefs && rootRef);
 
@@ -222,7 +220,6 @@ export default function ParkiTutorial({ visible, onComplete, tour = "general", o
           const coachWidth = Math.min(360, rootWidth - 24);
           const desiredLeft = targetX - rootX + _targetWidth / 2 - coachWidth / 2;
           const left = Math.max(12, Math.min(rootWidth - coachWidth - 12, desiredLeft));
-          setPointingDown(!below);
           travel.stopAnimation();
           Animated.spring(travel, {
             toValue: { x: left, y: top },
@@ -295,14 +292,9 @@ export default function ParkiTutorial({ visible, onComplete, tour = "general", o
     >
       <Animated.View
         accessibilityLiveRegion="polite"
-        accessibilityLabel={`Parki says: ${step.message}`}
+        accessibilityLabel={`Tip: ${step.message}`}
         style={[styles.coachRow, { transform: [{ translateX: isTargetedTour ? travel.x : 0 }, { translateY: isTargetedTour ? travel.y : 0 }, { scale: pop }] }]}
       >
-        <ParkiMascot
-          accessibilityLabel={`Parki pointing toward ${step.label}`}
-          pointing={pointingDown ? "down" : "up"}
-          style={styles.mascot}
-        />
         <View style={styles.coachCopy}>
           <Text style={styles.message}>{step.message}</Text>
           <View style={styles.coachControls}>
@@ -375,7 +367,6 @@ const makeStyles = (theme, width) => StyleSheet.create({
   coachWrap: { backgroundColor: "transparent" },
   targetedCoach: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 55 },
   coachRow: { width: Math.min(360, width - 24), flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: "transparent" },
-  mascot: { width: Math.min(104, Math.max(84, width * 0.27)), height: Math.min(96, Math.max(72, width * 0.25)), flexShrink: 0 },
   coachCopy: { flex: 1, minWidth: 0, paddingHorizontal: 4 },
   message: {
     color: theme.text,
