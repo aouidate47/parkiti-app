@@ -3,34 +3,34 @@ const path = require("path");
 const sharp = require("sharp");
 
 const ROOT = path.resolve(__dirname, "..");
+const SCAN_DIRS = ["src/assets", "logo", "reservationpngs"];
 
-const IMAGES = [
-  "src/assets/1.png",
-  "src/assets/2.png",
-  "src/assets/3.png",
-  "src/assets/4.png",
-  "src/assets/5.png",
-  "src/assets/pincolors/blackcolor.png",
-  "src/assets/pincolors/greencolor.png",
-  "src/assets/pincolors/redcolor.png",
-  "src/assets/pincolors/yellowcolor.png",
-  "logo/cmi.png",
-  "logo/loginlogo.png",
-  "logo/walletlogo.png",
-  "reservationpngs/blackparking.png",
-];
+function findPngs(dir) {
+  const absolute = path.join(ROOT, dir);
+  if (!fs.existsSync(absolute)) return [];
+
+  return fs
+    .readdirSync(absolute, { withFileTypes: true })
+    .flatMap((entry) => {
+      const rel = path.join(dir, entry.name);
+      return entry.isDirectory() ? findPngs(rel) : /\.png$/i.test(entry.name) ? [rel] : [];
+    });
+}
 
 async function run() {
+  const images = SCAN_DIRS.flatMap(findPngs);
+
+  if (images.length === 0) {
+    console.log("No PNG files found to convert.");
+    return;
+  }
+
   let before = 0;
   let after = 0;
 
-  for (const rel of IMAGES) {
+  for (const rel of images) {
     const input = path.join(ROOT, rel);
     const output = input.replace(/\.png$/i, ".webp");
-    if (!fs.existsSync(input)) {
-      console.log(`SKIP (missing): ${rel}`);
-      continue;
-    }
 
     const srcSize = fs.statSync(input).size;
     await sharp(input).webp({ quality: 90, alphaQuality: 100, effort: 6 }).toFile(output);

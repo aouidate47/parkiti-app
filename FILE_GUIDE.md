@@ -44,9 +44,9 @@ The root app repository has **120 tracked paths**, one of which (`parking-api`) 
 | `assets/adaptive-icon.png` | Android adaptive launcher icon foreground artwork. |
 | `assets/icon.png` | Main Expo application icon. |
 | `assets/introlog.mp4` | Intro video shown by the splash / intro screen. |
-| `logo/cmi.png` | CMI payment-provider logo used in wallet payment UI. |
-| `logo/loginlogo.png` | PARKITI logo displayed on the login screen. |
-| `logo/walletlogo.png` | PARKITI wallet branding used by wallet components. |
+| `logo/cmi.webp` | CMI payment-provider logo used in wallet payment UI. |
+| `logo/loginlogo.webp` | PARKITI logo displayed on the login screen. |
+| `logo/walletlogo.webp` | PARKITI wallet branding used by wallet components. |
 | `public/android-chrome-192x192.png` | 192px web/PWA icon. |
 | `public/android-chrome-512x512.png` | 512px web/PWA icon. |
 | `public/apple-touch-icon.png` | Apple touch icon for web links saved to a home screen. |
@@ -54,16 +54,16 @@ The root app repository has **120 tracked paths**, one of which (`parking-api`) 
 | `public/favicon-32x32.png` | 32px browser favicon. |
 | `public/favicon.ico` | Multi-size browser favicon. |
 | `public/site.webmanifest` | Web app name, icons, and install/display metadata. |
-| `reservationpngs/blackparking.png` | Parking-status artwork used by the reservation screen. |
-| `src/assets/1.png` | Numbered static image asset; no direct source import was found in the current app search. |
-| `src/assets/2.png` | Numbered static image asset; no direct source import was found in the current app search. |
-| `src/assets/3.png` | Numbered static image asset; no direct source import was found in the current app search. |
-| `src/assets/4.png` | Numbered static image asset; no direct source import was found in the current app search. |
-| `src/assets/5.png` | Numbered static image asset; no direct source import was found in the current app search. |
-| `src/assets/pincolors/blackcolor.png` | Closed-parking marker artwork. |
-| `src/assets/pincolors/greencolor.png` | High-availability parking marker artwork. |
-| `src/assets/pincolors/redcolor.png` | Low/no-availability parking marker artwork. |
-| `src/assets/pincolors/yellowcolor.png` | Medium-availability parking marker artwork. |
+| `reservationpngs/blackparking.webp` | Parking-status artwork used by the reservation screen. |
+| `src/assets/1.webp` | Numbered avatar image imported by `src/config/avatars.js`. |
+| `src/assets/2.webp` | Numbered avatar image imported by `src/config/avatars.js`. |
+| `src/assets/3.webp` | Numbered avatar image imported by `src/config/avatars.js`. |
+| `src/assets/4.webp` | Numbered avatar image imported by `src/config/avatars.js`. |
+| `src/assets/5.webp` | Numbered avatar image imported by `src/config/avatars.js`. |
+| `src/assets/pincolors/blackcolor.webp` | Closed-parking marker artwork. |
+| `src/assets/pincolors/greencolor.webp` | High-availability parking marker artwork. |
+| `src/assets/pincolors/redcolor.webp` | Low/no-availability parking marker artwork. |
+| `src/assets/pincolors/yellowcolor.webp` | Medium-availability parking marker artwork. |
 
 ### Cloud Functions
 
@@ -87,8 +87,7 @@ The root app repository has **120 tracked paths**, one of which (`parking-api`) 
 |---|---|
 | `src/components/BottomNavBar.js` | Persistent guard navigation bar with home, chat, reservations, scan, and menu actions. |
 | `src/components/CarIcon.js` | Lightweight car marker rendered on the guard map. |
-| `src/components/ParkiMascot.js` | Three-dimensional animated mascot component; currently unused in the UI and deferred for a future update. |
-| `src/components/ParkiTutorial.js` | Reusable step-by-step tutorial overlay and launcher; current tutorials work without the mascot. |
+| `src/components/ParkiTutorial.js` | Reusable step-by-step tutorial overlay and launcher. |
 | `src/components/TopUpModal.js` | Wallet top-up UI and provider WebView flow; real CMI payments remain disabled until the merchant adapter is implemented and verified. |
 | `src/components/WalletCard.js` | Wallet balance and payment branding display. |
 
@@ -206,7 +205,6 @@ These files belong to an independent backend repository. Commit/push backend cha
 ## Notes
 
 - The route calculator in the current driver/guard map code calls public OSRM; map rendering and routing are separate systems.
-- `ParkiMascot.js` remains in the repository but is not currently rendered. The active tutorial is `ParkiTutorial.js`.
 - `QrScanScreen.js` remains tracked, but the active guard QR flow is in `GuardShell.js`.
-- The numbered images under `src/assets/` have no direct static import found in the current source search; verify their use before deleting them.
+- The numbered images under `src/assets/` are imported dynamically through `src/config/avatars.js`; keep them in sync with `AVATAR_IDS`.
 - `functions/` contains deployed Cloud Functions code, while `parking-api/` is the standalone HTTP backend. They have separate deployment and Git histories.

@@ -32,7 +32,6 @@
     "expo-device": "~57.0.2",
     "expo-file-system": "~57.0.7",
     "expo-font": "~57.0.4",
-    "expo-gl": "~57.0.2",
     "expo-image-picker": "~57.0.20",
     "expo-location": "~57.0.20",
     "expo-notifications": "~57.0.22",
@@ -50,8 +49,7 @@
     "react-native-safe-area-context": "~5.7.0",
     "react-native-screens": "~4.26.0",
     "react-native-svg": "15.15.4",
-    "react-native-webview": "13.16.1",
-    "three": "^0.162.0"
+    "react-native-webview": "13.16.1"
   },
   "devDependencies": {
     "@babel/core": "^7.24.0",
