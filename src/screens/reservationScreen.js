@@ -29,7 +29,7 @@ import { WebView } from "react-native-webview";
 const LIME        = "#C5F135";
 const LIME_DARK   = "#9DC41A";
 const VISA_BLUE   = "#1A1F9C";
-const PARKING_CLOSED_IMG = require("../../reservationpngs/blackparking.png");
+const PARKING_CLOSED_IMG = require("../../reservationpngs/blackparking.webp");
 
 const { width: SW, height: SH } = Dimensions.get("window");
 

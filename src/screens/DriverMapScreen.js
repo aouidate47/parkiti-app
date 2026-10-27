@@ -94,10 +94,10 @@ const getAvailabilityColor = (available, capacity) => {
 };
 
 // ── Map pin images (green/yellow/red), same thresholds as getAvailabilityColor
-const PIN_GREEN  = require("../assets/pincolors/greencolor.png");
-const PIN_YELLOW = require("../assets/pincolors/yellowcolor.png");
-const PIN_RED    = require("../assets/pincolors/redcolor.png");
-const PIN_BLACK  = require("../assets/pincolors/blackcolor.png");
+const PIN_GREEN  = require("../assets/pincolors/greencolor.webp");
+const PIN_YELLOW = require("../assets/pincolors/yellowcolor.webp");
+const PIN_RED    = require("../assets/pincolors/redcolor.webp");
+const PIN_BLACK  = require("../assets/pincolors/blackcolor.webp");
 
 const getAvailabilityPin = (available, capacity) => {
   const total = Math.max(capacity || 1, 1);

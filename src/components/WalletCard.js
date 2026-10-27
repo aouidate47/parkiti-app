@@ -11,8 +11,8 @@ export default function WalletCard({balance = 0, display = {}, onPress, preview 
   return <View>
     <TouchableOpacity disabled={!onPress} onPress={onPress} activeOpacity={0.9} accessibilityRole="button" accessibilityLabel="WalletScreen" style={styles.card}>
       <View style={styles.logos}>
-        <Image source={require('../../logo/walletlogo.png')} style={styles.brand} resizeMode="contain" />
-        <Image source={require('../../logo/cmi.png')} style={styles.cmi} resizeMode="contain" />
+        <Image source={require('../../logo/walletlogo.webp')} style={styles.brand} resizeMode="contain" />
+        <Image source={require('../../logo/cmi.webp')} style={styles.cmi} resizeMode="contain" />
       </View>
       {(filled || preview) && <View style={styles.balanceRow}>
         <Text style={styles.balanceLabel}>{t.balanceLabel}</Text>

@@ -166,7 +166,7 @@ export default function LoginScreen({ navigation }) {
           <View style={styles.brandBlock}>
             <View style={styles.logoShadowWrap}>
               <Image
-                source={require("../../logo/loginlogo.png")}
+                source={require("../../logo/loginlogo.webp")}
                 style={styles.brandLogoImage}
                 resizeMode="contain"
               />

@@ -1,11 +1,11 @@
 export const AVATAR_IDS = ["1", "2", "3", "4", "5"];
 
 export const AVATAR_IMAGES = {
-  "1": require("../assets/1.png"),
-  "2": require("../assets/2.png"),
-  "3": require("../assets/3.png"),
-  "4": require("../assets/4.png"),
-  "5": require("../assets/5.png"),
+  "1": require("../assets/1.webp"),
+  "2": require("../assets/2.webp"),
+  "3": require("../assets/3.webp"),
+  "4": require("../assets/4.webp"),
+  "5": require("../assets/5.webp"),
 };
 
 export const getRandomAvatarId = () =>

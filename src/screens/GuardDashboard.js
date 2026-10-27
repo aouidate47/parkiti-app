@@ -37,10 +37,10 @@ const ROUTE_REFRESH_DISTANCE_METERS = 80;
 const ROUTE_RETRY_INTERVAL_MS = 15000;
 
 // Map pin images — same assets and thresholds as the driver screen.
-const PIN_GREEN  = require("../assets/pincolors/greencolor.png");
-const PIN_YELLOW = require("../assets/pincolors/yellowcolor.png");
-const PIN_RED    = require("../assets/pincolors/redcolor.png");
-const PIN_BLACK  = require("../assets/pincolors/blackcolor.png");
+const PIN_GREEN  = require("../assets/pincolors/greencolor.webp");
+const PIN_YELLOW = require("../assets/pincolors/yellowcolor.webp");
+const PIN_RED    = require("../assets/pincolors/redcolor.webp");
+const PIN_BLACK  = require("../assets/pincolors/blackcolor.webp");
 
 const getLotPin = (available, capacity, isOnline) => {
   if (!isOnline) return PIN_BLACK;
