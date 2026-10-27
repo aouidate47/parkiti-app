@@ -21,7 +21,7 @@ import * as ImagePicker from "expo-image-picker";
 import LocationPickerScreen from "./LocationPickerScreen";
 import { db, storage } from "../config/firebase";
 import { ACCENT, useTheme, COLORS } from "../config/theme";
-import { doc, updateDoc, setDoc } from "firebase/firestore";
+import { doc, updateDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { ref, uploadBytes } from "firebase/storage";
 import { setPublicProfileLot } from "../services/firestore";
 
@@ -347,8 +347,16 @@ export default function GuardSetupScreen({ navigation, route }) {
       pricing, createdAt: new Date().toISOString(),
     });
 
-    // 2. Now that the lot exists and ownerId == uid, this passes the rule
-    await updateDoc(doc(db, "users", uid), { lotId });
+    // 2. Mark the guard as pending review so the owner/admin console can
+    //    validate the CIN recto/verso before granting access.
+    await updateDoc(doc(db, "users", uid), {
+      lotId,
+      guardReviewStatus: "pending",
+      guardAccessAllowed: false,
+      guardReviewRequestedAt: serverTimestamp(),
+      guardRectoPath: `guardIds/${uid}/recto`,
+      guardVersoPath: `guardIds/${uid}/verso`,
+    });
 
     // 3. Denormalized public profile — independent of the above, order-safe
     try {
