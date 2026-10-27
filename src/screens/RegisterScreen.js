@@ -17,6 +17,9 @@ import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { registerPhoneUser, sendPhoneVerificationCode, verifyPhoneVerificationCode } from "../services/auth";
 import { SHADOW, useTheme } from "../config/theme";
 import { isValidPhone } from "../utils/phone";
+// DEMO-ONLY
+import { DEMO_OTP, isDemoMode } from "../demo/isDemoMode";
+// END DEMO-ONLY
 
 // ── Main Screen ─────────────────────────────
 export default function RegisterScreen({ navigation }) {
@@ -141,6 +144,9 @@ export default function RegisterScreen({ navigation }) {
 
         <Text style={styles.title}>Créer un compte</Text>
         <Text style={styles.subtitle}>Rejoignez Parkiti</Text>
+        {/* DEMO-ONLY */}
+        {isDemoMode() && <Text style={styles.demoHint}>Mode démo : utilisez le code {DEMO_OTP}.</Text>}
+        {/* END DEMO-ONLY */}
 
         <View style={styles.form}>
 
@@ -338,6 +344,15 @@ const makeStyles = (T) => StyleSheet.create({
     marginBottom: 24,
     lineHeight: 20,
   },
+  // DEMO-ONLY
+  demoHint: {
+    color: T.brandAccent,
+    fontSize: 13,
+    fontWeight: "800",
+    marginTop: -14,
+    marginBottom: 18,
+  },
+  // END DEMO-ONLY
   form: {
     backgroundColor: T.surface,
     borderRadius: 28,

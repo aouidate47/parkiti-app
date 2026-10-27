@@ -9,6 +9,9 @@ import { ArchivoBlack_400Regular } from "@expo-google-fonts/archivo-black";
 import { Anton_400Regular } from "@expo-google-fonts/anton";
 import * as SplashScreen from "expo-splash-screen";
 import AppNavigator from "./src/navigation/AppNavigator";
+// DEMO-ONLY
+import DemoBanner from "./src/demo/DemoBanner";
+// END DEMO-ONLY
 import { Text, Platform } from "react-native";
 import { LangProvider } from "./src/config/i18n";
 import { auth } from "./src/config/firebase";
@@ -78,6 +81,9 @@ export default function App() {
     <LangProvider defaultLang="fr">
       <StatusBar style="light" />
       <AppNavigator />
+      {/* DEMO-ONLY */}
+      <DemoBanner />
+      {/* END DEMO-ONLY */}
     </LangProvider>
   );
 }

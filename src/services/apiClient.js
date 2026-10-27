@@ -1,6 +1,13 @@
 import { auth } from '../config/firebase';
 import { API_BASE_URL } from '../config/api';
+// DEMO-ONLY
+import { isDemoMode } from '../demo/isDemoMode';
+import { mockApiResponse } from '../demo/mockServer';
+// END DEMO-ONLY
 export async function apiRequest(path, body, authenticated = true) {
+  // DEMO-ONLY
+  if (isDemoMode()) return mockApiResponse(path, body);
+  // END DEMO-ONLY
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 25000);
   try {

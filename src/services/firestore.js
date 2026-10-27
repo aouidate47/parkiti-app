@@ -19,6 +19,10 @@ import {
 import { auth, db } from "../config/firebase";
 import { createReservation as createTrustedReservation, reservationAction } from "./reservations";
 import * as FileSystem from "expo-file-system/legacy";
+// DEMO-ONLY
+import { isDemoMode } from "../demo/isDemoMode";
+import { saveDemoRating } from "../demo/demoReservations";
+// END DEMO-ONLY
 
 
 
@@ -163,6 +167,19 @@ export const submitRating = async ({ reservationId, raterId, raterRole, raterNam
     throw new Error("Informations de notation manquantes.");
   }
   if (auth.currentUser?.uid !== raterId) throw new Error('Connexion requise.');
+  // DEMO-ONLY
+  if (isDemoMode() && reservationId.startsWith("demo-res-")) {
+    return saveDemoRating({
+      reservationId,
+      raterId,
+      raterRole,
+      ratedUserId,
+      stars,
+      raterName,
+      comment: comment?.trim() || null,
+    });
+  }
+  // END DEMO-ONLY
   const ownProfile = (await getDoc(doc(db, 'users', raterId))).data();
   if (!ownProfile) throw new Error('Profil introuvable.');
   const ratingRef = doc(db, "ratings", getRatingId(reservationId, raterId));

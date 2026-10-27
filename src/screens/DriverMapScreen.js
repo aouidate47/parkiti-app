@@ -32,6 +32,10 @@ import { DARK_MAP_STYLE } from "../config/mapStyle";
 import { useT } from "../config/i18n";
 import { AVATAR_IDS } from "../config/avatars"
 import { ParkiTutorialLauncher } from "../components/ParkiTutorial";
+// DEMO-ONLY
+import { isDemoMode } from "../demo/isDemoMode";
+import { getDemoActiveReservation, getDemoReservation, subscribeDemoReservation } from "../demo/demoReservations";
+// END DEMO-ONLY
 import {
   collection, query, where, getDocs, addDoc, deleteDoc, doc,
   serverTimestamp, getDoc, onSnapshot, updateDoc, arrayUnion,
@@ -371,6 +375,16 @@ useEffect(() => {
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       if (!user) { setActiveReservationId(null); setHasReservation(false); return; }
+      // DEMO-ONLY
+      if (isDemoMode()) {
+        const active = await getDemoActiveReservation(user.uid);
+        if (active) {
+          setActiveReservationId(active.reservationId);
+          setHasReservation(true);
+        }
+        return;
+      }
+      // END DEMO-ONLY
       try {
         const pendingQ = query(
           collection(db, "reservations"),
@@ -514,7 +528,11 @@ useEffect(() => {
 
   useEffect(() => {
     const loadTicket = async () => {
-      try { const data = await AsyncStorage.getItem("lastTicket"); if (data) { const ticket = JSON.parse(data); if (ticket.driverId === auth.currentUser?.uid) { setLastTicket(ticket); if (ticket.reservationId) setActiveReservationId(ticket.reservationId); } } } catch (_) {}
+      try { const data = await AsyncStorage.getItem("lastTicket"); if (data) { const ticket = JSON.parse(data); if (ticket.driverId === auth.currentUser?.uid) {
+        // DEMO-ONLY
+        if (isDemoMode()) setHasReservation(true);
+        // END DEMO-ONLY
+        setLastTicket(ticket); if (ticket.reservationId) setActiveReservationId(ticket.reservationId); } } } catch (_) {}
     };
     loadTicket();
     const unsubFocus = navigation.addListener("focus", loadTicket);
@@ -534,6 +552,21 @@ useEffect(() => {
   // and the driver's own arrival (kept even if the screen reloads).
   useEffect(() => {
     if (!activeReservationId) { setAwaitingCashConfirm(false); return; }
+    // DEMO-ONLY
+    if (isDemoMode() && activeReservationId.startsWith("demo-res-")) {
+      return subscribeDemoReservation(activeReservationId, (data) => {
+        if (!data || data.status === "cancelled") {
+          setHasReservation(false); setAwaitingCashConfirm(false); setLastTicket(null);
+          setReservationExpiresAt(null); setActiveReservationId(null);
+          AsyncStorage.removeItem("lastTicket").catch(console.warn);
+          return;
+        }
+        setHasReservation(true);
+        setAwaitingCashConfirm(data.status === "awaiting_driver_confirmation");
+        setHasArrived(Boolean(data.driverArrivedAt) || data.status === "confirmed");
+      });
+    }
+    // END DEMO-ONLY
     const unsub = onSnapshot(doc(db, "reservations", activeReservationId), (snap) => {
       if (!snap.exists() || snap.data().status === "cancelled") {
         setHasReservation(false); setAwaitingCashConfirm(false); setLastTicket(null);
@@ -943,6 +976,14 @@ useEffect(() => {
             setSelectedLot((prev) => prev || fetchedLots[0]);
             AsyncStorage.setItem(CACHE_KEY_LOTS, JSON.stringify(fetchedLots)).catch(() => {});
           } else {
+            // DEMO-ONLY
+            if (isDemoMode()) {
+              setParkingLots(fallbackLots);
+              setSelectedLot(fallbackLots[0]);
+              setLotsSource("demo");
+              return;
+            }
+            // END DEMO-ONLY
             setParkingLots([]);
             setSelectedLot(null);
             setLotsSource("live");
@@ -1002,7 +1043,11 @@ useEffect(() => {
     navigation.navigate("reservation", { lot: activeLot, driverId, driverName, routeDurationMinutes: minutesLeft || null });
   };
   const handleOpenTicket = async () => {
-    try { const data = await AsyncStorage.getItem("lastTicket"); if (data) { const ticket = JSON.parse(data); if (ticket.driverId === auth.currentUser?.uid) { setLastTicket(ticket); if (ticket.reservationId) setActiveReservationId(ticket.reservationId); } } } catch (_) {}
+    try { const data = await AsyncStorage.getItem("lastTicket"); if (data) { const ticket = JSON.parse(data); if (ticket.driverId === auth.currentUser?.uid) {
+      // DEMO-ONLY
+      if (isDemoMode()) setHasReservation(true);
+      // END DEMO-ONLY
+      setLastTicket(ticket); if (ticket.reservationId) setActiveReservationId(ticket.reservationId); } } } catch (_) {}
     setTicketVisible(true);
   };
 
@@ -1017,10 +1062,18 @@ useEffect(() => {
   const handleArrived = async () => {
     if (!activeReservationId) return;
     try {
-      const resRef  = doc(db, "reservations", activeReservationId);
-      const resSnap = await getDoc(resRef);
-      if (!resSnap.exists()) return;
-      const resData = resSnap.data();
+      let resData = null;
+      // DEMO-ONLY
+      if (isDemoMode()) {
+        resData = await getDemoReservation(activeReservationId);
+      }
+      // END DEMO-ONLY
+      if (!resData) {
+        const resRef  = doc(db, "reservations", activeReservationId);
+        const resSnap = await getDoc(resRef);
+        if (!resSnap.exists()) return;
+        resData = resSnap.data();
+      }
 
       await markDriverArrived(activeReservationId);
 

@@ -21,6 +21,11 @@ import { API_BASE_URL } from "../config/api";
 import { useTheme } from "../config/theme";
 import { useT } from "../config/i18n";
 import { createReservation, confirmCashPayment, disputeCashPayment } from "../services/firestore";
+// DEMO-ONLY
+import { isDemoMode } from "../demo/isDemoMode";
+import { subscribeDemoWallet } from "../demo/demoWallet";
+import { subscribeDemoReservation } from "../demo/demoReservations";
+// END DEMO-ONLY
 import { Ionicons, MaterialCommunityIcons, MaterialIcons } from "@expo/vector-icons";
 import Svg, { Rect, Circle } from "react-native-svg";
 import { WebView } from "react-native-webview";
@@ -212,13 +217,30 @@ export default function ReservationScreen({ navigation, route }) {
   const uid  = auth.currentUser?.uid || driverId || "anonymous";
   const { display } = useWalletDisplay(uid);
 
-  useEffect(() => onSnapshot(doc(db, 'users', uid), snap => {
-    setWalletBalance(Number(snap.data()?.walletBalance || 0));
-    setLoadingWallet(false);
-  }, () => setLoadingWallet(false)), [uid]);
+  useEffect(() => {
+    // DEMO-ONLY
+    if (isDemoMode()) {
+      return subscribeDemoWallet(uid, (balance) => {
+        setWalletBalance(balance);
+        setLoadingWallet(false);
+      });
+    }
+    // END DEMO-ONLY
+    return onSnapshot(doc(db, 'users', uid), snap => {
+      setWalletBalance(Number(snap.data()?.walletBalance || 0));
+      setLoadingWallet(false);
+    }, () => setLoadingWallet(false));
+  }, [uid]);
 
   useEffect(() => {
     if (!ticket || ticket.paymentMethod !== "especes" || !reservationId) return;
+    // DEMO-ONLY
+    if (isDemoMode() && reservationId.startsWith("demo-res-")) {
+      return subscribeDemoReservation(reservationId, (data) => {
+        setAwaitingConfirm(data.status === "awaiting_driver_confirmation");
+      });
+    }
+    // END DEMO-ONLY
     const unsub = onSnapshot(doc(db, "reservations", reservationId), (snap) => {
       if (!snap.exists()) return;
       setAwaitingConfirm(snap.data().status === "awaiting_driver_confirmation");
@@ -279,6 +301,9 @@ export default function ReservationScreen({ navigation, route }) {
       setTicket(tk);
       await AsyncStorage.setItem("lastTicket", JSON.stringify(tk)).catch(console.warn);
       if (paymentMethod === "wallet") {
+        // DEMO-ONLY
+        if (isDemoMode()) return;
+        // END DEMO-ONLY
         try {
           const updatedWallet = await getDoc(doc(db, "users", uid));
           setWalletBalance(Number(updatedWallet.data()?.walletBalance || 0));

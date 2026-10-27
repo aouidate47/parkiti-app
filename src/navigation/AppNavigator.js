@@ -8,6 +8,10 @@ import { createStackNavigator }       from "@react-navigation/stack";
 import { onAuthStateChanged }         from "firebase/auth";
 import { doc, getDoc }                from "firebase/firestore";
 import { auth, db }                   from "../config/firebase";
+// DEMO-ONLY
+import { isDemoMode } from "../demo/isDemoMode";
+import { getDemoProfile } from "../demo/demoAuth";
+// END DEMO-ONLY
 
 import IntrologScreen             from "../screens/SplashScreen";
 import LoginScreen                from "../screens/LoginScreen";
@@ -63,12 +67,34 @@ export default function AppNavigator() {
           }
           const snap = await getDoc(doc(db, "users", currentUser.uid));
           if (!active || currentRequest !== requestId) return;
+          // DEMO-ONLY
+          if (isDemoMode() && !snap.exists()) {
+            const demoProfile = await getDemoProfile(currentUser.uid, currentUser.email);
+            if (!active || currentRequest !== requestId) return;
+            if (demoProfile) {
+              setUser(currentUser);
+              setProfile({ ...demoProfile, uid: currentUser.uid });
+              return;
+            }
+          }
+          // END DEMO-ONLY
           const data = snap.data() ?? {};
           setUser(currentUser);
           setProfile({ ...data, uid: currentUser.uid });
         }
       } catch (error) {
         if (!active || currentRequest !== requestId) return;
+        // DEMO-ONLY
+        if (isDemoMode()) {
+          const demoProfile = await getDemoProfile(currentUser?.uid, currentUser?.email);
+          if (!active || currentRequest !== requestId) return;
+          if (demoProfile) {
+            setUser(currentUser);
+            setProfile({ ...demoProfile, uid: currentUser.uid });
+            return;
+          }
+        }
+        // END DEMO-ONLY
         setProfileError(true);
       } finally {
         if (active && currentRequest === requestId) setAuthReady(true);

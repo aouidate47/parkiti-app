@@ -11,6 +11,10 @@ import {useTheme} from '../config/theme';
 import WalletCard from '../components/WalletCard';
 import TopUpModal from '../components/TopUpModal';
 import {useWalletDisplay} from '../services/walletDisplay';
+// DEMO-ONLY
+import {isDemoMode} from '../demo/isDemoMode';
+import {DemoTopUpSheet, subscribeDemoProfile} from '../demo/demoWallet';
+// END DEMO-ONLY
 
 export default function WalletScreen({navigation}) {
   const theme = useTheme(), uid = auth.currentUser?.uid;
@@ -31,6 +35,12 @@ export default function WalletScreen({navigation}) {
   useEffect(()=>{setLastFour(display.lastFour);setExpiry(display.expiry);},[display]);
   useEffect(()=>{
     if (!uid) {setError(true);return;}
+    // DEMO-ONLY
+    if (isDemoMode()) {
+      setError(false);
+      return subscribeDemoProfile(uid, data=>setProfile(data), ()=>setError(true));
+    }
+    // END DEMO-ONLY
     return onSnapshot(doc(db,'users',uid), snap=>setProfile(snap.data() || {}),()=>setError(true));
   },[uid]);
   const inputStyle = [styles.input,{backgroundColor:theme.surface,color:theme.text,borderColor:theme.border}];
@@ -75,15 +85,27 @@ export default function WalletScreen({navigation}) {
         <TextInput accessibilityLabel="Montant en DH" style={inputStyle} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" placeholderTextColor={theme.textMuted}/>
         <Text style={[styles.note,{color:theme.textMuted}]}>Le numéro complet s’affiche seulement pendant la création. Seuls les 4 derniers chiffres sont conservés. Pour payer, saisissez votre carte et le CVV sur la page sécurisée CMI.</Text>
         <Text style={[styles.note,{color:theme.textMuted}]}>La recharge réelle reste indisponible tant que le paiement CMI n’est pas activé. Aucun montant n’est ajouté sans confirmation du serveur.</Text>
+        {/* DEMO-ONLY */}
+        {isDemoMode() && <Text style={[styles.note,{color:'#9DC41A'}]}>Mode démo : recharge fictive sans CMI, stockée sur cet appareil.</Text>}
+        {/* END DEMO-ONLY */}
         <TouchableOpacity style={styles.pay} onPress={()=>{
           const normalized=amount.trim().replace(',','.');
           const value=Number(normalized);
           if(!/^\d+(\.\d{1,2})?$/.test(normalized)||!Number.isFinite(value)||value<1||value>10000){Alert.alert('Montant','Saisissez entre 1 et 10 000 DH, avec au maximum 2 décimales.');return;}
           setCvv('');setCardNumber('');setAmount(String(value));setCheckout(true);
-        }}><Ionicons name="lock-closed-outline" size={18} color="#172005"/><Text style={styles.payText}>Continuer vers CMI</Text></TouchableOpacity>
+        }}><Ionicons name="lock-closed-outline" size={18} color="#172005"/>
+          {/* DEMO-ONLY */}
+          <Text style={styles.payText}>{isDemoMode() ? 'Recharge de test' : 'Continuer vers CMI'}</Text>
+          {/* END DEMO-ONLY */}
+        </TouchableOpacity>
       </ScrollView>
     </KeyboardAvoidingView>}
-    {checkout && <TopUpModal visible initialAmount={amount} onClose={()=>setCheckout(false)} onSuccess={()=>Alert.alert('Portefeuille','Recharge confirmée.')}/>}
+    {/* DEMO-ONLY */}
+    {checkout && isDemoMode() && <DemoTopUpSheet visible uid={uid} initialAmount={amount} onClose={()=>setCheckout(false)} onSuccess={()=>Alert.alert('Portefeuille','Recharge de test ajoutée.')}/>}
+    {/* END DEMO-ONLY */}
+    {/* DEMO-ONLY */}
+    {checkout && !isDemoMode() && <TopUpModal visible initialAmount={amount} onClose={()=>setCheckout(false)} onSuccess={()=>Alert.alert('Portefeuille','Recharge confirmée.')}/>}
+    {/* END DEMO-ONLY */}
   </SafeAreaView>;
 }
 const styles=StyleSheet.create({header:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',padding:20},back:{padding:8},title:{fontSize:22,fontWeight:'800'},content:{padding:22,paddingBottom:40,gap:12},balanceRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingVertical:14},balance:{fontSize:25,fontWeight:'800'},section:{fontSize:20,fontWeight:'800',marginTop:14},note:{fontSize:13,lineHeight:20},label:{fontSize:13,fontWeight:'600',marginTop:4},input:{borderWidth:1,borderRadius:16,padding:16,fontSize:18,minHeight:54},save:{borderWidth:1,borderRadius:16,padding:16,alignItems:'center'},presets:{flexDirection:'row',gap:10},preset:{flex:1,padding:15,borderRadius:14,alignItems:'center'},pay:{flexDirection:'row',gap:10,justifyContent:'center',alignItems:'center',backgroundColor:'#C5F135',padding:19,borderRadius:18,marginTop:8},payText:{fontWeight:'800',fontSize:16,color:'#172005'}});

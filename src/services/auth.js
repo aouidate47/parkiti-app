@@ -18,6 +18,10 @@ import { auth, db } from "../config/firebase";
 import { updatePublicProfile } from "./firestore";
 import { apiRequest } from "./apiClient";
 import { pseudoEmailFromPhone } from "../utils/phone";
+// DEMO-ONLY
+import { isDemoMode } from "../demo/isDemoMode";
+import { getDemoProfile, registerDemoPhoneUser, sendDemoOtp, verifyDemoOtp } from "../demo/demoAuth";
+// END DEMO-ONLY
 
 export const changeUserPassword = async (currentPassword, newPassword) => {
   const user = auth.currentUser;
@@ -62,13 +66,24 @@ const setFailedAttempts = async (email, data) => {
   }
 };
 
-export const sendPhoneVerificationCode = (phone) =>
-  apiRequest('/send-otp', { phone, channel: 'whatsapp' }, false);
+export const sendPhoneVerificationCode = (phone) => {
+  // DEMO-ONLY
+  if (isDemoMode()) return sendDemoOtp(phone);
+  // END DEMO-ONLY
+  return apiRequest('/send-otp', { phone, channel: 'whatsapp' }, false);
+};
 
-export const verifyPhoneVerificationCode = (phone, challengeId, code) =>
-  apiRequest('/verify-otp', { phone, challengeId, code }, false);
+export const verifyPhoneVerificationCode = (phone, challengeId, code) => {
+  // DEMO-ONLY
+  if (isDemoMode()) return verifyDemoOtp(phone, challengeId, code);
+  // END DEMO-ONLY
+  return apiRequest('/verify-otp', { phone, challengeId, code }, false);
+};
 
 export const registerPhoneUser = async (phone, password, name, role, verification = {}) => {
+  // DEMO-ONLY
+  if (isDemoMode()) return registerDemoPhoneUser(phone, password, name, role);
+  // END DEMO-ONLY
   const { challengeId, proof } = verification;
   await apiRequest('/register', {
     phone,
@@ -137,6 +152,18 @@ export const loginUser = async (email, password) => {
 
 // Get user profile (role, name, assigned lot for guards)
 export const getUserProfile = async (uid) => {
+  // DEMO-ONLY
+  if (isDemoMode()) {
+    const localProfile = await getDemoProfile(uid, auth.currentUser?.email);
+    if (localProfile) {
+      try {
+        const snap = await getDoc(doc(db, "users", uid));
+        if (snap.exists()) return { ...localProfile, ...snap.data() };
+      } catch (_) {}
+      return localProfile;
+    }
+  }
+  // END DEMO-ONLY
   const snap = await getDoc(doc(db, "users", uid));
   return snap.exists() ? snap.data() : null;
 };
