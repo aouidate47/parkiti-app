@@ -1202,7 +1202,7 @@ useEffect(() => {
           ref={mapRef}
           style={s.map}
           initialRegion={initialRegion}
-          mapType="standard"
+          mapType={Platform.OS === "android" ? "none" : "standard"}
           showsUserLocation={true}
           showsMyLocationButton={!isNavigating}
           showsCompass
@@ -1210,6 +1210,14 @@ useEffect(() => {
           onPanDrag={handleMapPanDrag}
           customMapStyle={isDarkTheme ? DARK_MAP_STYLE : []} 
         >
+          {Platform.OS === "android" && (
+            <UrlTile
+              urlTemplate="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+              maximumZ={19}
+              flipY={false}
+              tileSize={256}
+            />
+          )}
           {traveledPath.length > 1 && (
             <Polyline coordinates={traveledPath} strokeColor={T.textMuted} strokeWidth={4} lineCap="round" lineJoin="round" strokeOpacity={0.55} />
           )}
