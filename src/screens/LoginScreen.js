@@ -30,7 +30,6 @@ import {
 import { loginUser, getUserProfile, logoutUser } from "../services/auth";
 import { SHADOW, useTheme } from "../config/theme";
 import { isValidPhone, pseudoEmailCandidates } from "../utils/phone";
-import { ParkiTutorialLauncher } from "../components/ParkiTutorial";
 
 // Errors that mean "this pseudo-email is not the right account" → try next candidate
 const WRONG_ACCOUNT = [
@@ -61,22 +60,11 @@ export default function LoginScreen({ navigation }) {
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [completedCoachInput, setCompletedCoachInput] = useState(null);
-  const [activeCoachTarget, setActiveCoachTarget] = useState(null);
   const submitting = useRef(false);
   const passwordInputRef = useRef(null);
-  const loginRootRef = useRef(null);
-  const loginCoachTargetsRef = useRef({});
-  const coachInputTokenRef = useRef(0);
 
   const theme = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
-
-  const markCoachInputComplete = (field, value) => {
-    if (!value.trim()) return;
-    coachInputTokenRef.current += 1;
-    setCompletedCoachInput({ field, token: coachInputTokenRef.current });
-  };
 
   const handleLogin = async () => {
     if (submitting.current) return;
@@ -150,7 +138,6 @@ export default function LoginScreen({ navigation }) {
   return (
     <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
       <KeyboardAvoidingView
-        ref={loginRootRef}
         style={styles.container}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
         keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 20}
@@ -178,22 +165,10 @@ export default function LoginScreen({ navigation }) {
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Bienvenue</Text>
             <Text style={styles.cardDescription}>Accès rapide pour gardiens et conducteurs.</Text>
-            <ParkiTutorialLauncher
-              autoShow
-              tour="login"
-              showButton={false}
-              rootRef={loginRootRef}
-              targetRefs={loginCoachTargetsRef}
-              completedInput={completedCoachInput}
-              onTargetChange={setActiveCoachTarget}
-            />
 
             <Text style={styles.label}>Numéro de téléphone</Text>
             <TextInput
-              ref={(node) => {
-                loginCoachTargetsRef.current.phone = node;
-              }}
-              style={[styles.input, activeCoachTarget === "phone" && styles.inputGuided]}
+              style={styles.input}
               value={phone}
               onChangeText={setPhone}
               placeholder="0612345678"
@@ -203,20 +178,13 @@ export default function LoginScreen({ navigation }) {
               autoCorrect={false}
               returnKeyType="next"
               blurOnSubmit={false}
-              onBlur={() => markCoachInputComplete("phone", phone)}
-              onSubmitEditing={() => {
-                markCoachInputComplete("password", phone);
-                passwordInputRef.current?.focus();
-              }}
+              onSubmitEditing={() => passwordInputRef.current?.focus()}
             />
 
             <Text style={styles.label}>Mot de passe</Text>
             <TextInput
-              ref={(node) => {
-                passwordInputRef.current = node;
-                loginCoachTargetsRef.current.password = node;
-              }}
-              style={[styles.input, activeCoachTarget === "password" && styles.inputGuided]}
+              ref={passwordInputRef}
+              style={styles.input}
               value={password}
               onChangeText={setPassword}
               placeholder="••••••••"
@@ -224,13 +192,11 @@ export default function LoginScreen({ navigation }) {
               secureTextEntry
               autoCapitalize="none"
               autoCorrect={false}
-              onBlur={() => markCoachInputComplete("password", password)}
               onSubmitEditing={handleLogin}
               returnKeyType="go"
             />
 
             <TouchableOpacity
-              ref={(node) => { loginCoachTargetsRef.current.submit = node; }}
               style={[styles.button, loading && { opacity: 0.7 }]}
               onPress={handleLogin}
               disabled={loading}
@@ -253,7 +219,7 @@ export default function LoginScreen({ navigation }) {
               <Text style={styles.forgotLink}>Mot de passe oublié ?</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity ref={(node) => { loginCoachTargetsRef.current.register = node; }} onPress={() => navigation.navigate("Register")}>
+            <TouchableOpacity onPress={() => navigation.navigate("Register")}>
               <Text style={styles.link}>Pas de compte ? S'inscrire</Text>
             </TouchableOpacity>
           </View>
@@ -349,7 +315,6 @@ const makeStyles = (T) => StyleSheet.create({
     marginBottom: 28,
     lineHeight: 20,
   },
-  inputGuided: { borderColor: T.brandAccent, borderWidth: 2 },
   label: {
     color: T.textMuted,
     fontSize: 13,

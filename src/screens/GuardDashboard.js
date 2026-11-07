@@ -8,9 +8,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   View, Text, TouchableOpacity, StyleSheet, ScrollView,
-  Alert, ActivityIndicator, Switch, Modal, AppState, Image,
+  Alert, ActivityIndicator, Switch, Modal, AppState, Image, Platform,
 } from "react-native";
 import MapView, { Marker, Polyline } from "react-native-maps";
+import AndroidGuardMapLibreMap from "../components/AndroidGuardMapLibreMap";
 import { doc, onSnapshot, collection, query, where, setDoc, serverTimestamp } from "firebase/firestore";
 import { db, auth } from "../config/firebase";
 import { signOut } from "firebase/auth";
@@ -537,10 +538,34 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
     ? { ...lotPoint, latitudeDelta: 0.008, longitudeDelta: 0.008 }
     : { latitude: 31.6315, longitude: -7.9825, latitudeDelta: 0.02, longitudeDelta: 0.02 };
 
+  const mapDrivers = incomingDrivers.map((d) => {
+    const driverPoint = { latitude: d.lat, longitude: d.lng };
+    const route = driverRoutes[d.id];
+    const routeCoordinates = route?.length ? routeAhead(driverPoint, route) : null;
+    return {
+      ...d,
+      routeCoordinates,
+      color: d.status === "reservation" ? SUCCESS : INFO,
+    };
+  });
+
   return (
     <View style={styles.container}>
 
       {/* MAP */}
+      {Platform.OS === "android" ? (
+        <AndroidGuardMapLibreMap
+          ref={mapRef}
+          initialRegion={initialRegion}
+          lotPoint={lotPoint}
+          lotPin={getLotPin(free, totalSpots, isOnline)}
+          lotLabel={isOnline ? free : (t.closed ?? "Fermé")}
+          drivers={mapDrivers}
+          styles={styles}
+          isDarkTheme={T.isDark}
+          onMapReady={() => setMapReady(true)}
+        />
+      ) : (
       <MapView
         ref={mapRef}
         style={StyleSheet.absoluteFill}
@@ -608,6 +633,7 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
           );
         })}
       </MapView>
+      )}
 
       {/* TOP STACK — floats over the map; touches pass through the gaps */}
       <View style={styles.topStack} pointerEvents="box-none">

@@ -18,7 +18,6 @@ const PIP_WAV_BASE64 = "UklGRvQCAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YdAC
 
 const TUTORIAL_KEYS = {
   general: "parki_tutorial_live_v2",
-  login: "parki_login_tutorial_live_v3",
   driver: "parki_driver_tutorial_live_v3",
 };
 
@@ -58,34 +57,6 @@ const TOUR_STEPS = {
       icon: "checkmark-circle-outline",
       illustration: "Ready to go",
       illustrationType: "simple",
-    },
-  ],
-  login: [
-    {
-      label: "Phone number",
-      message: "Enter your phone number here. When you're done, continue to the password field.",
-      icon: "car-sport-outline",
-      target: "phone",
-      advanceOnInputComplete: true,
-    },
-    {
-      label: "Password",
-      message: "Now enter your password here. When you finish, I'll point out the sign-in button.",
-      icon: "lock-closed-outline",
-      target: "password",
-      advanceOnInputComplete: true,
-    },
-    {
-      label: "Sign in",
-      message: "Tap SE CONNECTER to sign in. New to PARKITI? The registration link is just below.",
-      icon: "checkmark-circle-outline",
-      target: "submit",
-    },
-    {
-      label: "Register",
-      message: "If you don't have an account yet, tap Pas de compte ? S'inscrire to create one.",
-      icon: "person-add-outline",
-      target: "register",
     },
   ],
   driver: [

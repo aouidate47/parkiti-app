@@ -32,6 +32,7 @@ import { DARK_MAP_STYLE } from "../config/mapStyle";
 import { useT } from "../config/i18n";
 import { AVATAR_IDS } from "../config/avatars"
 import { ParkiTutorialLauncher } from "../components/ParkiTutorial";
+import AndroidMapLibreMap from "../components/AndroidMapLibreMap";
 // DEMO-ONLY
 import { isDemoMode } from "../demo/isDemoMode";
 import { getDemoActiveReservation, getDemoReservation, subscribeDemoReservation } from "../demo/demoReservations";
@@ -1198,6 +1199,26 @@ useEffect(() => {
       <View ref={tutorialRootRef} style={[s.container, { backgroundColor: T.bg }]}>
 
         {/* MAP */}
+        {Platform.OS === "android" ? (
+          <AndroidMapLibreMap
+            ref={mapRef}
+            initialRegion={initialRegion}
+            lots={filteredLots}
+            savedLotIds={savedLotIds}
+            routeCoords={routeCoords}
+            traveledPath={traveledPath}
+            userLocation={userLocation}
+            userHeading={userHeading}
+            onSelectLot={handleSelectLot}
+            onLongPressLot={handleLongPressLot}
+            onPanDrag={handleMapPanDrag}
+            theme={T}
+            styles={s}
+            t={t}
+            isDarkTheme={isDarkTheme}
+            getAvailabilityPin={getAvailabilityPin}
+          />
+        ) : (
         <MapView
           ref={mapRef}
           style={s.map}
@@ -1268,6 +1289,7 @@ useEffect(() => {
             ))}
 
         </MapView>
+        )}
 
         {/* TOAST */}
         {toastMessage != null && (

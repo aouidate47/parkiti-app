@@ -190,7 +190,6 @@ export default function HelpDriverScreen({ navigation }) {
         </View>
 
         <View style={{ flexDirection: "row", justifyContent: "center", marginBottom: 18 }}>
-          <ParkiTutorialLauncher tour="login" label="Login tour" />
           <ParkiTutorialLauncher tour="driver" label="Map tour" />
         </View>
 

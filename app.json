@@ -42,7 +42,8 @@
             "useLegacyPackaging": true
           }
         }
-      ]
+      ],
+      "@maplibre/maplibre-react-native"
     ],
     "extra": {
       "eas": {
