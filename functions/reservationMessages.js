@@ -5,6 +5,7 @@ function reservationMessages(before, after) {
     { uid: after.driverId, title: "Réservation créée", body: "Votre place est réservée. Retrouvez votre ticket dans PARKITI." },
     { uid: after.guardId, title: "Nouvelle réservation", body: "Un conducteur a réservé une place dans votre parking." },
   ];
+  if (!before.driverArrivedAt && after.driverArrivedAt) return [{ uid: after.guardId, title: 'Conducteur arrivé', body: 'Le conducteur a indiqué son arrivée au parking.' }];
   if (before.status === after.status) return [];
   const messages = {
     awaiting_driver_confirmation: [after.driverId, "Confirmez le paiement", "Le gardien a indiqué avoir reçu le paiement. Confirmez ou signalez un problème dans PARKITI."],

@@ -1,0 +1,32 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signed() {
+      return request.auth != null
+        && (request.auth.token.get('emailVerificationRequired', false) != true
+          || request.auth.token.get('email_verified', false) == true);
+    }
+    function userRole(uid) {
+      return firestore.get(/databases/(default)/documents/users/$(uid)).data.role;
+    }
+    function isGuard(uid) {
+      return signed() && request.auth.uid == uid && userRole(uid) == 'guard';
+    }
+    function isOwner() {
+      return signed() && userRole(request.auth.uid) == 'owner';
+    }
+
+    match /guardIds/{guardUid}/{side} {
+      allow read: if isGuard(guardUid) || isOwner();
+      allow create, update: if isGuard(guardUid)
+        && side in ['recto', 'verso']
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp|heic)');
+      allow delete: if isOwner();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

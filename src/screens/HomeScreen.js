@@ -8,6 +8,7 @@ import {
 import { collection, query, where, orderBy, getDocs } from "firebase/firestore";
 import { db, auth } from "../config/firebase";
 import { COLORS, SHADOW } from "../config/theme";
+import { MaterialCommunityIcons } from "@expo/vector-icons";
 
 export default function HomeScreen({ navigation }) {
   const [recentActivity, setRecentActivity] = useState([]);
@@ -61,7 +62,7 @@ export default function HomeScreen({ navigation }) {
           onPress={() => navigation.navigate("DriverMap")}
           activeOpacity={0.85}
         >
-          <Text style={styles.ctaIcon}>🅿️</Text>
+          <MaterialCommunityIcons name="parking" size={28} color="#0D1117" />
           <View style={{ flex: 1 }}>
             <Text style={styles.ctaTitle}>Trouver un parking</Text>
             <Text style={styles.ctaSubtitle}>Voir les spots disponibles près de vous</Text>

@@ -241,7 +241,7 @@ export default function GuardChatsContent({ profile, parentNavigation, onVisible
         </View>
       ) : visibleReservations.length === 0 ? (
         <View style={styles.center}>
-          <Text style={styles.emptyIcon}>💬</Text>
+          <Ionicons name="chatbubbles-outline" size={48} color={T.brandAccent} style={{ marginBottom: 12 }} />
           <Text style={styles.emptyTitle}>{t.noChatsTitle}</Text>
           <Text style={styles.emptySub}>{t.noChatsSub}</Text>
         </View>

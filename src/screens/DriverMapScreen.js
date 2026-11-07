@@ -18,7 +18,7 @@ import * as Speech from "expo-speech";
 import { createAudioPlayer } from "expo-audio";
 import { createLocationTracker } from "../services/locationTracking";
 import { Ionicons } from "@expo/vector-icons";
-import { subscribeToParkingLots, sendNotification, confirmCashPayment, cancelReservation, disputeCashPayment } from "../services/firestore";
+import { subscribeToParkingLots, markDriverArrived, confirmCashPayment, cancelReservation, disputeCashPayment, submitRating } from "../services/firestore";
 import { pushLiveLocation, clearLiveLocation } from "../services/liveLocation";
 import { askClaude } from "../services/claudeService";
 import { ACCENT, useTheme, COLORS } from "../config/theme";
@@ -26,10 +26,17 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import QRCode from "react-native-qrcode-svg";
 import DrawerMenuScreen from "./DrawerMenuScreen";
 import { onAuthStateChanged } from "firebase/auth";
-import { getUserProfile } from "../services/auth";
+import { getUserProfile, updateUserProfile } from "../services/auth";
 import { auth, db } from "../config/firebase";
 import { DARK_MAP_STYLE } from "../config/mapStyle";
 import { useT } from "../config/i18n";
+import { AVATAR_IDS } from "../config/avatars"
+import { ParkiTutorialLauncher } from "../components/ParkiTutorial";
+import AndroidMapLibreMap from "../components/AndroidMapLibreMap";
+// DEMO-ONLY
+import { isDemoMode } from "../demo/isDemoMode";
+import { getDemoActiveReservation, getDemoReservation, subscribeDemoReservation } from "../demo/demoReservations";
+// END DEMO-ONLY
 import {
   collection, query, where, getDocs, addDoc, deleteDoc, doc,
   serverTimestamp, getDoc, onSnapshot, updateDoc, arrayUnion,
@@ -38,6 +45,8 @@ import {
 
 const OSRM_SERVER_URL            = "https://router.project-osrm.org";
 const OFF_ROUTE_THRESHOLD_METERS = 50;
+const OFF_ROUTE_CONFIRMATIONS    = 2;
+const ROUTE_REROUTE_COOLDOWN_MS  = 30000;
 const ARRIVAL_WALK_THRESHOLD_M   = 80; 
 
 const MOROCCO_BOUNDS = {
@@ -63,9 +72,8 @@ const throttledNominatimFetch = async (url, options) => {
   lastNominatimCallAt = Date.now();
   return fetch(url, options);
 };
-// FIX (security/policy): real contact required by Nominatim's usage policy —
-// a fake email risks Anthropic/Parkiti traffic being silently rate-limited or blocked.
-const NOMINATIM_USER_AGENT = "Parkiti/1.0 (contact: contact@parkiti.app)";
+
+const NOMINATIM_USER_AGENT = "Parkiti/1.0.0 (contact: contact@parkiti.app)";
 
 // FIX (reliability): fetch() has no built-in timeout. Without this, a hung
 // Nominatim/OSRM server would leave aiSearching/loadingLocation spinners stuck
@@ -91,10 +99,10 @@ const getAvailabilityColor = (available, capacity) => {
 };
 
 // ── Map pin images (green/yellow/red), same thresholds as getAvailabilityColor
-const PIN_GREEN  = require("../assets/pincolors/greencolor.png");
-const PIN_YELLOW = require("../assets/pincolors/yellowcolor.png");
-const PIN_RED    = require("../assets/pincolors/redcolor.png");
-const PIN_BLACK  = require("../assets/pincolors/blackcolor.png");
+const PIN_GREEN  = require("../assets/pincolors/greencolor.webp");
+const PIN_YELLOW = require("../assets/pincolors/yellowcolor.webp");
+const PIN_RED    = require("../assets/pincolors/redcolor.webp");
+const PIN_BLACK  = require("../assets/pincolors/blackcolor.webp");
 
 const getAvailabilityPin = (available, capacity) => {
   const total = Math.max(capacity || 1, 1);
@@ -140,7 +148,7 @@ const getTarifLabel = (lot) => {
   if (lot.pricePerHour != null)          return `${lot.pricePerHour} DH/h`;         // fallback if ever saved flat/top-level
   if (lot.pricing?.["1h"])               return `${lot.pricing["1h"]} DH/h`;        // legacy schema, kept for old lots not yet re-saved
   if (lot.tarif)                         return `${lot.tarif} DH/h`;                // older legacy field
-  return "15 DH/h"; // only used if a lot genuinely has no price set anywhere
+  return "free"; // only used if a lot genuinely has no price set anywhere
 };
 
 const getClosedPriceLabel = (lot) => {
@@ -178,24 +186,7 @@ const fallbackLots = [
 ];
 
 
-// ── CUSTOM CAR MARKER
-const CarIcon = React.memo(() => (
-  <Svg width={34} height={52} viewBox="0 0 36 54">
-    <Defs>
-      <LinearGradient id="carBody" x1="0" y1="0" x2="1" y2="0">
-        <Stop offset="0" stopColor="#5FCB16" stopOpacity="1" />
-        <Stop offset="0.5" stopColor={ACCENT} stopOpacity="1" />
-        <Stop offset="1" stopColor="#5FCB16" stopOpacity="1" />
-      </LinearGradient>
-    </Defs>
-    <Ellipse cx="18" cy="49" rx="11" ry="4" fill="#000000" opacity="0.28" />
-    <Rect x="6" y="5" width="24" height="40" rx="10" fill="url(#carBody)" stroke="#0D1117" strokeWidth="1.5" />
-    <Rect x="10" y="9" width="16" height="10" rx="4" fill="#0D1117" opacity="0.55" />
-    <Rect x="11" y="31" width="14" height="8" rx="3" fill="#0D1117" opacity="0.4" />
-    <Rect x="8" y="6" width="4" height="2.5" rx="1" fill="#ffffff" opacity="0.9" />
-    <Rect x="24" y="6" width="4" height="2.5" rx="1" fill="#ffffff" opacity="0.9" />
-  </Svg>
-));
+
 
 // ─────────────────────────────────────────────
 //  MAIN COMPONENT
@@ -223,7 +214,6 @@ export default function DriverMapScreen({ navigation, route }) {
   const [recommendedLotId, setRecommendedLotId]       = useState(null);
   const [darijaMode, setDarijaMode]                   = useState(false);
   const [drawerVisible, setDrawerVisible]             = useState(false);
-  const [adWatched, setAdWatched]                     = useState(true);
   const [activeReservationId, setActiveReservationId] = useState(null);
   const [reservationExpiresAt, setReservationExpiresAt] = useState(null); 
   const [awaitingCashConfirm, setAwaitingCashConfirm] = useState(false);
@@ -256,8 +246,9 @@ export default function DriverMapScreen({ navigation, route }) {
   const [isFollowingCamera, setIsFollowingCamera]     = useState(true);
   const isFollowingCameraRef                          = useRef(true);
 
-  const pendingSearchRef     = useRef(null);
   const mapRef               = useRef(null);
+  const tutorialRootRef      = useRef(null);
+  const tutorialTargetsRef   = useRef({});
   const userLocationRef      = useRef(null);
   const userHeadingRef       = useRef(0); 
   const watcherRef           = useRef(null);
@@ -270,7 +261,9 @@ export default function DriverMapScreen({ navigation, route }) {
   const routeCoordsRef       = useRef([]);
   const minutesLeftRef       = useRef(null);
   const lastSpokenMinute     = useRef(null);
-  const offRouteWarningRef   = useRef(false);
+  const rerouteInFlightRef   = useRef(false);
+  const offRouteSamplesRef   = useRef(0);
+  const lastRerouteAtRef     = useRef(0);
   const soundRef             = useRef(null);
   const destinationCoordsRef = useRef(null); 
   const liveArrivedRef       = useRef(false);
@@ -334,7 +327,7 @@ export default function DriverMapScreen({ navigation, route }) {
   ).current;
 
   const driverId   = route?.params?.driverId;
-  const driverName = route?.params?.driverName;
+  const [driverName, setDriverName] = useState(route?.params?.driverName || null);
   const lots       = useMemo( () => (parkingLots.length ? parkingLots : (lotsSource === "demo" ? fallbackLots : [])), [parkingLots, lotsSource] );
   const activeLot  = selectedLot || lots.find((l) => l.isOnline !== false) || lots[0];
 
@@ -350,25 +343,49 @@ export default function DriverMapScreen({ navigation, route }) {
     ]).start(() => setToastMessage(null));
   }, [toastAnim]);
 
-  useEffect(() => {
-    const unsubAuth = onAuthStateChanged(auth, async (user) => {
-      if (!user) return;
-      try {
-        const profile = await getUserProfile(user.uid);
-        if (profile?.avatar) setUserAvatar(profile.avatar);
-      } catch (e) { console.error("loadAvatar error:", e); }
-      try {
-        const q = query(collection(db, "savedPlaces"), where("uid", "==", user.uid));
-        const snap = await getDocs(q);
-        setSavedLotIds(new Set(snap.docs.map((d) => d.data().lotId).filter(Boolean)));
-      } catch (e) { console.error("loadSavedLots error:", e); }
-    });
-    return () => unsubAuth();
-  }, []);
+useEffect(() => {
+  const unsubAuth = onAuthStateChanged(auth, async (user) => {
+    if (!user) return;
+
+    try {
+      const profile = await getUserProfile(user.uid);
+      if (profile?.name) setDriverName(profile.name);
+
+      if (profile?.avatar) {
+        setUserAvatar(profile.avatar);
+      } else {
+        const randomAvatar = AVATAR_IDS[Math.floor(Math.random() * AVATAR_IDS.length)];
+        setUserAvatar(randomAvatar);
+        updateUserProfile(user.uid, { avatar: randomAvatar }).catch(() => {});
+      }
+    } catch (e) {
+      console.error("loadAvatar error:", e);
+    }
+
+    try {
+      const q = query(collection(db, "savedPlaces"), where("uid", "==", user.uid));
+      const snap = await getDocs(q);
+      setSavedLotIds(new Set(snap.docs.map((d) => d.data().lotId).filter(Boolean)));
+    } catch (e) {
+      console.error("loadSavedLots error:", e);
+    }
+  });
+  return () => unsubAuth();
+}, []);
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       if (!user) { setActiveReservationId(null); setHasReservation(false); return; }
+      // DEMO-ONLY
+      if (isDemoMode()) {
+        const active = await getDemoActiveReservation(user.uid);
+        if (active) {
+          setActiveReservationId(active.reservationId);
+          setHasReservation(true);
+        }
+        return;
+      }
+      // END DEMO-ONLY
       try {
         const pendingQ = query(
           collection(db, "reservations"),
@@ -504,8 +521,7 @@ export default function DriverMapScreen({ navigation, route }) {
         if (closest) { setSelectedLot(closest); setRecommendedLotId(closest.id); centerOnLotAboveSheet(closest, sheetHeightValueRef.current); }
         else mapRef.current?.animateToRegion({ ...place, latitudeDelta: 0.01, longitudeDelta: 0.01 }, 800);
       } else {
-        pendingSearchRef.current = searchQuery;
-        navigation.navigate("AdScreen", { nextScreen: "DriverMap", params: { pendingSearch: searchQuery, driverId, driverName } });
+        Alert.alert(t.notFound, t.notFoundMsg(searchQuery));
       }
     } catch { Alert.alert(t.notFound, t.notFoundMsg(searchQuery)); }
     finally { setAiSearching(false); setSearchQuery(""); }
@@ -513,7 +529,11 @@ export default function DriverMapScreen({ navigation, route }) {
 
   useEffect(() => {
     const loadTicket = async () => {
-      try { const data = await AsyncStorage.getItem("lastTicket"); if (data) { const ticket = JSON.parse(data); if (ticket.driverId === auth.currentUser?.uid) { setLastTicket(ticket); if (ticket.reservationId) setActiveReservationId(ticket.reservationId); } } } catch (_) {}
+      try { const data = await AsyncStorage.getItem("lastTicket"); if (data) { const ticket = JSON.parse(data); if (ticket.driverId === auth.currentUser?.uid) {
+        // DEMO-ONLY
+        if (isDemoMode()) setHasReservation(true);
+        // END DEMO-ONLY
+        setLastTicket(ticket); if (ticket.reservationId) setActiveReservationId(ticket.reservationId); } } } catch (_) {}
     };
     loadTicket();
     const unsubFocus = navigation.addListener("focus", loadTicket);
@@ -529,14 +549,25 @@ export default function DriverMapScreen({ navigation, route }) {
     }
   }, [route?.params?.reservationMade]);
 
-  useEffect(() => {
-    if (route?.params?.adWatched) { setAdWatched(true); navigation.setParams({ adWatched: undefined }); }
-  }, [route?.params?.adWatched]);
-
   // Watches the active reservation: cash confirmation request from the guard,
   // and the driver's own arrival (kept even if the screen reloads).
   useEffect(() => {
     if (!activeReservationId) { setAwaitingCashConfirm(false); return; }
+    // DEMO-ONLY
+    if (isDemoMode() && activeReservationId.startsWith("demo-res-")) {
+      return subscribeDemoReservation(activeReservationId, (data) => {
+        if (!data || data.status === "cancelled") {
+          setHasReservation(false); setAwaitingCashConfirm(false); setLastTicket(null);
+          setReservationExpiresAt(null); setActiveReservationId(null);
+          AsyncStorage.removeItem("lastTicket").catch(console.warn);
+          return;
+        }
+        setHasReservation(true);
+        setAwaitingCashConfirm(data.status === "awaiting_driver_confirmation");
+        setHasArrived(Boolean(data.driverArrivedAt) || data.status === "confirmed");
+      });
+    }
+    // END DEMO-ONLY
     const unsub = onSnapshot(doc(db, "reservations", activeReservationId), (snap) => {
       if (!snap.exists() || snap.data().status === "cancelled") {
         setHasReservation(false); setAwaitingCashConfirm(false); setLastTicket(null);
@@ -572,27 +603,6 @@ export default function DriverMapScreen({ navigation, route }) {
       Alert.alert(t.disputeLogged, t.disputeLoggedMsg);
     } catch (e) { Alert.alert(t.error, t.cannotDispute); }
   };
-
-  useEffect(() => {
-    const pendingSearch = route?.params?.pendingSearch;
-    const fromAd = route?.params?.fromAd;
-    if (!fromAd || !pendingSearch) return;
-    navigation.setParams({ fromAd: false, pendingSearch: undefined });
-    const runAiSearch = async (query) => {
-      setAiSearching(true); setRecommendedLotId(null);
-      const lotsInfo = lots.map((l) => ({ id: l.id, name: l.name, available: l.available, capacity: l.capacity, isOnline: l.isOnline !== false }));
-      const prompt = `Tu es un assistant pour une app de parking à travers le Maroc.\nL'utilisateur cherche: "${query}"\nVoici les parkings disponibles:\n${JSON.stringify(lotsInfo, null, 2)}\nRéponds en JSON avec ce format exact (sans markdown):\n{\n  "recommendation": "ID du parking recommandé",\n  "reason": "Explication courte en français ou darija"\n}`.trim();
-      try {
-        const result = await askClaude(prompt);
-        const clean = result.replace(/```json|```/g, "").trim();
-        const parsed = JSON.parse(clean);
-        const rec = lots.find((l) => l.id === parsed.recommendation);
-        if (rec) { setRecommendedLotId(rec.id); setSelectedLot(rec); setDestinationLabel(query); centerOnLotAboveSheet(rec, sheetHeightValueRef.current); }
-      } catch { Alert.alert(t.aiTitle, t.noAiResults); }
-      finally { setAiSearching(false); }
-    };
-    runAiSearch(pendingSearch);
-  }, [route?.params?.fromAd, route?.params?.pendingSearch]);
 
   useEffect(() => {
     const focusLotId = route?.params?.focusLotId;
@@ -763,7 +773,10 @@ export default function DriverMapScreen({ navigation, route }) {
     locationTrackerRef.current?.stop("heading");
     locationTrackerRef.current?.stop("navigation");
     if (headingWatcherRef.current) { headingWatcherRef.current.remove(); headingWatcherRef.current = null; }
-    navigationLotRef.current = lot; setIsNavigating(true); setSelectedLot(lot); offRouteWarningRef.current = false;
+    navigationLotRef.current = lot; setIsNavigating(true); setSelectedLot(lot);
+    rerouteInFlightRef.current = false;
+    offRouteSamplesRef.current = 0;
+    lastRerouteAtRef.current = 0;
     setWalkingInfo(null);
     traveledPathRef.current = []; setTraveledPath([]);
 
@@ -808,16 +821,26 @@ export default function DriverMapScreen({ navigation, route }) {
           lotName: lot.name,
           driverName: driverName || null,
         });
-        const dist = distanceFromRoute(coords, routeCoordsRef.current);
-        if (dist > OFF_ROUTE_THRESHOLD_METERS && !offRouteWarningRef.current) {
-          offRouteWarningRef.current = true; playBeep();
+        const hasRoute = routeCoordsRef.current.length > 1;
+        const distanceToRoute = hasRoute ? distanceFromRoute(coords, routeCoordsRef.current) : 0;
+        offRouteSamplesRef.current = hasRoute && distanceToRoute > OFF_ROUTE_THRESHOLD_METERS
+          ? offRouteSamplesRef.current + 1
+          : 0;
+        const cooldownElapsed = now - lastRerouteAtRef.current >= ROUTE_REROUTE_COOLDOWN_MS;
+        if (offRouteSamplesRef.current >= OFF_ROUTE_CONFIRMATIONS && cooldownElapsed && !rerouteInFlightRef.current) {
+          rerouteInFlightRef.current = true;
+          offRouteSamplesRef.current = 0;
+          lastRerouteAtRef.current = now;
+          playBeep();
           darijaMode ? speak("خرجتي من الطريق، كنحسبو من جديد", true) : speak("Vous vous êtes écarté de l'itinéraire. Recalcul en cours.");
           setIsRerouting(true);
-          if (navigationLotRef.current) await fetchRoute(navigationLotRef.current, coords, false);
-          setIsRerouting(false);
-          setTimeout(() => { offRouteWarningRef.current = false; }, 10000);
+          try {
+            if (navigationLotRef.current) await fetchRoute(navigationLotRef.current, coords, false);
+          } finally {
+            rerouteInFlightRef.current = false;
+            if (mountedRef.current) setIsRerouting(false);
+          }
         }
-        if (navigationLotRef.current && !offRouteWarningRef.current) fetchRoute(navigationLotRef.current, coords, true);
         if (isFollowingCameraRef.current) {
           mapRef.current?.animateCamera(
             { center: coords, heading: safeHeading, pitch: 60, zoom: 18, altitude: 400 },
@@ -844,7 +867,9 @@ export default function DriverMapScreen({ navigation, route }) {
     Speech.stop();
     setIsNavigating(false); setRouteCoords([]); routeCoordsRef.current = [];
     setDistance(null); setDuration(null); setMinutesLeft(null);
-    navigationLotRef.current = null; offRouteWarningRef.current = false;
+    navigationLotRef.current = null;
+    rerouteInFlightRef.current = false;
+    offRouteSamplesRef.current = 0;
     clearLiveLocation(driverUid);
     setIsFollowingCamera(true); isFollowingCameraRef.current = true; 
     if (userLocationRef.current) mapRef.current?.animateToRegion({ ...userLocationRef.current, latitudeDelta: 0.02, longitudeDelta: 0.02 }, 600);
@@ -952,6 +977,14 @@ export default function DriverMapScreen({ navigation, route }) {
             setSelectedLot((prev) => prev || fetchedLots[0]);
             AsyncStorage.setItem(CACHE_KEY_LOTS, JSON.stringify(fetchedLots)).catch(() => {});
           } else {
+            // DEMO-ONLY
+            if (isDemoMode()) {
+              setParkingLots(fallbackLots);
+              setSelectedLot(fallbackLots[0]);
+              setLotsSource("demo");
+              return;
+            }
+            // END DEMO-ONLY
             setParkingLots([]);
             setSelectedLot(null);
             setLotsSource("live");
@@ -1011,7 +1044,11 @@ export default function DriverMapScreen({ navigation, route }) {
     navigation.navigate("reservation", { lot: activeLot, driverId, driverName, routeDurationMinutes: minutesLeft || null });
   };
   const handleOpenTicket = async () => {
-    try { const data = await AsyncStorage.getItem("lastTicket"); if (data) { const ticket = JSON.parse(data); if (ticket.driverId === auth.currentUser?.uid) { setLastTicket(ticket); if (ticket.reservationId) setActiveReservationId(ticket.reservationId); } } } catch (_) {}
+    try { const data = await AsyncStorage.getItem("lastTicket"); if (data) { const ticket = JSON.parse(data); if (ticket.driverId === auth.currentUser?.uid) {
+      // DEMO-ONLY
+      if (isDemoMode()) setHasReservation(true);
+      // END DEMO-ONLY
+      setLastTicket(ticket); if (ticket.reservationId) setActiveReservationId(ticket.reservationId); } } } catch (_) {}
     setTicketVisible(true);
   };
 
@@ -1026,27 +1063,20 @@ export default function DriverMapScreen({ navigation, route }) {
   const handleArrived = async () => {
     if (!activeReservationId) return;
     try {
-      const resRef  = doc(db, "reservations", activeReservationId);
-      const resSnap = await getDoc(resRef);
-      if (!resSnap.exists()) return;
-      const resData = resSnap.data();
-
-      if (!resData.driverArrivedAt) {
-        await updateDoc(resRef, { driverArrivedAt: serverTimestamp() });
+      let resData = null;
+      // DEMO-ONLY
+      if (isDemoMode()) {
+        resData = await getDemoReservation(activeReservationId);
+      }
+      // END DEMO-ONLY
+      if (!resData) {
+        const resRef  = doc(db, "reservations", activeReservationId);
+        const resSnap = await getDoc(resRef);
+        if (!resSnap.exists()) return;
+        resData = resSnap.data();
       }
 
-      if (resData.guardId) {
-        try {
-          await sendNotification({
-            uid: resData.guardId,
-            title: "Conducteur arrivé 🚗",
-            message: `${driverName || t.driver} est arrivé au parking.`,
-            type: "reservation",
-          });
-        } catch (notifErr) {
-          console.error("sendNotification (arrived) error:", notifErr);
-        }
-      }
+      await markDriverArrived(activeReservationId);
 
       setArrivalInfo({
         reservationId: activeReservationId,
@@ -1071,14 +1101,14 @@ export default function DriverMapScreen({ navigation, route }) {
 
     setRatingSending(true);
     try {
-      await setDoc(doc(db, "ratings", `${arrivalInfo.reservationId}_${uid}`), {
+      await submitRating({
         reservationId: arrivalInfo.reservationId,
         raterId: uid,
         raterRole: "driver",
         raterName: driverName || t.driver,
         ratedUserId: arrivalInfo.guardId,
         stars: ratingStars,
-        createdAt: serverTimestamp(),
+        comment: null,
       });
       setRatingVisible(false);
       showToast(t.thanksForRating ?? "Merci pour votre avis !");
@@ -1125,7 +1155,7 @@ export default function DriverMapScreen({ navigation, route }) {
   if (locationPermissionDenied) {
     return (
       <View style={[s.center, { backgroundColor: T.bg, paddingHorizontal: 32 }]}>
-        <Text style={{ fontSize: 34, marginBottom: 14 }}>📍</Text>
+        <Ionicons name="location-outline" size={34} color={ACCENT} style={{ marginBottom: 14 }} />
         <Text style={[s.permissionTitle, { color: T.text }]}>{t.locationNeeded}</Text>
         <Text style={[s.permissionSub, { color: T.textMuted }]}>
           {t.locationNeededSub}
@@ -1159,21 +1189,41 @@ export default function DriverMapScreen({ navigation, route }) {
     );
   }
 
-  const confirmDisabled = !adWatched || !activeLot || activeLot.isOnline === false;
+  const confirmDisabled = !activeLot || activeLot.isOnline === false;
 
   // ─────────────────────────────────────────────
   //  RENDER
   // ─────────────────────────────────────────────
   return (
     <TouchableWithoutFeedback onPress={() => { Keyboard.dismiss(); setShowSuggestions(false); }}>
-      <View style={[s.container, { backgroundColor: T.bg }]}>
+      <View ref={tutorialRootRef} style={[s.container, { backgroundColor: T.bg }]}>
 
         {/* MAP */}
+        {Platform.OS === "android" ? (
+          <AndroidMapLibreMap
+            ref={mapRef}
+            initialRegion={initialRegion}
+            lots={filteredLots}
+            savedLotIds={savedLotIds}
+            routeCoords={routeCoords}
+            traveledPath={traveledPath}
+            userLocation={userLocation}
+            userHeading={userHeading}
+            onSelectLot={handleSelectLot}
+            onLongPressLot={handleLongPressLot}
+            onPanDrag={handleMapPanDrag}
+            theme={T}
+            styles={s}
+            t={t}
+            isDarkTheme={isDarkTheme}
+            getAvailabilityPin={getAvailabilityPin}
+          />
+        ) : (
         <MapView
           ref={mapRef}
           style={s.map}
           initialRegion={initialRegion}
-          mapType="standard"
+          mapType={Platform.OS === "android" ? "none" : "standard"}
           showsUserLocation={true}
           showsMyLocationButton={!isNavigating}
           showsCompass
@@ -1181,6 +1231,14 @@ export default function DriverMapScreen({ navigation, route }) {
           onPanDrag={handleMapPanDrag}
           customMapStyle={isDarkTheme ? DARK_MAP_STYLE : []} 
         >
+          {Platform.OS === "android" && (
+            <UrlTile
+              urlTemplate="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+              maximumZ={19}
+              flipY={false}
+              tileSize={256}
+            />
+          )}
           {traveledPath.length > 1 && (
             <Polyline coordinates={traveledPath} strokeColor={T.textMuted} strokeWidth={4} lineCap="round" lineJoin="round" strokeOpacity={0.55} />
           )}
@@ -1194,17 +1252,17 @@ export default function DriverMapScreen({ navigation, route }) {
                 key={lot.id}
                 coordinate={{ latitude: lot.latitude, longitude: lot.longitude }}
                 tracksViewChanges={savedLotIds.has(lot.id) || selectedLot?.id === lot.id}
-                onPress={() => adWatched && lot.isOnline !== false && handleSelectLot(lot)}
+                onPress={() => lot.isOnline !== false && handleSelectLot(lot)}
                 accessibilityLabel={`${t.parking} ${lot.name}, ${lot.isOnline === false ? t.closed : `${lot.available} ${t.spotsFree(lot.available)}`}`}
               >
                 <TouchableOpacity activeOpacity={0.85} delayLongPress={400}
-                  onPress={() => adWatched && lot.isOnline !== false && handleSelectLot(lot)}
-                  onLongPress={() => adWatched && handleLongPressLot(lot)}
+                  onPress={() => lot.isOnline !== false && handleSelectLot(lot)}
+                  onLongPress={() => handleLongPressLot(lot)}
                   accessibilityRole="button"
                   accessibilityLabel={`${t.select} ${lot.name}`}
                 >
                   <View style={{ alignItems: "center" }}>
-                    {savedLotIds.has(lot.id) && <Text style={s.markerStar}>⭐</Text>}
+                    {savedLotIds.has(lot.id) && <Ionicons name="star" size={12} color="#EAB308" style={{ marginBottom: 2 }} />}
                     <View style={s.markerPinWrap}>
                       {lot.isOnline === false ? (
                         <Image
@@ -1212,18 +1270,16 @@ export default function DriverMapScreen({ navigation, route }) {
                           style={s.markerPinImage}
                           resizeMode="contain"
                         />
-                      ) : adWatched ? (
+                      ) : (
                         <Image
                           source={getAvailabilityPin(lot.available, lot.capacity)}
                           style={s.markerPinImage}
                           resizeMode="contain"
                         />
-                      ) : (
-                        <View style={[s.markerPinClosed, { backgroundColor: "transparent" }]} />
                       )}
                       <View style={s.markerPinLabelWrap} pointerEvents="none">
                         <Text style={[s.markerPinLabel, { color: isDarkTheme ? "#fff" : "#0D1117" }]} numberOfLines={1}>
-                          {lot.isOnline === false ? t.closed : adWatched ? lot.available : "?"}
+                          {lot.isOnline === false ? t.closed : lot.available}
                         </Text>
                       </View>
                     </View>
@@ -1233,6 +1289,7 @@ export default function DriverMapScreen({ navigation, route }) {
             ))}
 
         </MapView>
+        )}
 
         {/* TOAST */}
         {toastMessage != null && (
@@ -1273,7 +1330,7 @@ export default function DriverMapScreen({ navigation, route }) {
         {isNavigating && !distance === false && walkingInfo && (
           <View style={[s.walkingCard, { backgroundColor: T.surface, borderColor: ACCENT }]}>
             <Text style={[s.walkingTitle, { color: T.text }]}>
-              🚶  {walkingInfo.label ? t.toDestination(walkingInfo.label) : t.yourDestination}
+              <Ionicons name="walk-outline" size={18} color={T.text} /> {walkingInfo.label ? t.toDestination(walkingInfo.label) : t.yourDestination}
             </Text>
             <Text style={[s.walkingSub, { color: T.textMuted }]}>
               {walkingInfo.distance < 1000 ? `${walkingInfo.distance} m` : `${(walkingInfo.distance / 1000).toFixed(1)} km`} · {t.walkingMinutes(walkingInfo.durationMin)}
@@ -1293,7 +1350,7 @@ export default function DriverMapScreen({ navigation, route }) {
           <View style={s.navBottomBtns}>
             {activeReservationId && !hasArrived && (
               <TouchableOpacity
-                style={[s.chatFloatBtn, { backgroundColor: "#2E7D32", borderColor: "#2E7D32" }]}
+                style={[s.chatFloatBtn, { backgroundColor: "#2c8930", borderColor: "#2E7D32" }]}
                 onPress={handleArrived}
                 accessibilityRole="button" accessibilityLabel={t.iArrived ?? "Je suis arrivé"}
               >
@@ -1331,17 +1388,17 @@ export default function DriverMapScreen({ navigation, route }) {
         {!isNavigating && (
           <View style={s.topOverlay}>
             <View style={s.searchWrapper}>
-              <Text style={s.searchIcon}>🔍</Text>
+              <Ionicons name="search" size={20} color="#cdff05" style={s.searchIcon} />
               <TextInput
-                style={[s.searchBar, { backgroundColor: T.surface, borderColor: T.border, color: T.text }, !adWatched && { opacity: 0.4 }]}
+                ref={(node) => { tutorialTargetsRef.current.search = node; }}
+                style={[s.searchBar, { backgroundColor: T.surface, borderColor: T.border, color: T.text }]}
                 placeholder={t.searchPlaceholder}
                 placeholderTextColor={T.textMuted}
-                onChangeText={(txt) => { if (!adWatched) return; setSearchQuery(txt); setRecommendedLotId(null); }}
+                onChangeText={(txt) => { setSearchQuery(txt); setRecommendedLotId(null); }}
                 value={searchQuery}
                 returnKeyType="search"
                 onSubmitEditing={handleAiSearch}
-                onFocus={() => { if (!adWatched) { Keyboard.dismiss(); return; } suggestions.length > 0 && setShowSuggestions(true); }}
-                editable={adWatched}
+                onFocus={() => suggestions.length > 0 && setShowSuggestions(true)}
                 blurOnSubmit
                 accessibilityLabel={t.searchPlaceholder}
               />
@@ -1354,7 +1411,7 @@ export default function DriverMapScreen({ navigation, route }) {
                       onPress={() => handleSuggestionPress(item)} activeOpacity={0.75}
                       accessibilityRole="button" accessibilityLabel={item.label}
                     >
-                      <Text style={[s.suggestionIcon, { color: ACCENT }]}>{item.type === "lot" ? "🅿" : "📍"}</Text>
+                      <Ionicons name={item.type === "lot" ? "car-outline" : "location-outline"} size={18} color={ACCENT} style={{ width: 20, textAlign: "center" }} />
                       <View style={s.suggestionText}>
                         <Text style={[s.suggestionLabel, { color: T.text }]} numberOfLines={1}>{item.label}</Text>
                         {item.sublabel ? <Text style={[s.suggestionSub, { color: T.textMuted }]} numberOfLines={1}>{item.sublabel}</Text> : null}
@@ -1365,6 +1422,7 @@ export default function DriverMapScreen({ navigation, route }) {
               )}
             </View>
             <TouchableOpacity
+              ref={(node) => { tutorialTargetsRef.current.menu = node; }}
               style={[s.hamburger, { backgroundColor: T.surface, borderColor: T.border }]} onPress={() => setDrawerVisible(true)}
               accessibilityRole="button" accessibilityLabel={t.menu}
             >
@@ -1377,12 +1435,12 @@ export default function DriverMapScreen({ navigation, route }) {
 
         {!isNavigating && lotsSource === "demo" && (
           <View style={[s.fallbackBanner, { backgroundColor: T.surface, borderColor: "#f59e0b" }]}>
-            <Text style={[s.fallbackText, { color: "#f59e0b" }]}>{t.demoMode}</Text>
+            <Text style={[s.fallbackText, { color: "#f59e0b" }]}><Ionicons name="warning-outline" size={14} color="#f59e0b" /> {t.demoMode}</Text>
           </View>
         )}
         {!isNavigating && lotsSource === "cache" && (
           <View style={[s.fallbackBanner, { backgroundColor: T.surface, borderColor: T.textMuted }]}>
-            <Text style={[s.fallbackText, { color: T.textMuted }]}>{t.offlineData}</Text>
+            <Text style={[s.fallbackText, { color: T.textMuted }]}><Ionicons name="cloud-offline-outline" size={14} color={T.textMuted} /> {t.offlineData}</Text>
           </View>
         )}
 
@@ -1496,7 +1554,7 @@ export default function DriverMapScreen({ navigation, route }) {
                   <Text style={[s.ticketModalCode, { color: T.ticketCode }]}>{lastTicket.ticketCode}</Text>
                 </View>
               ) : (
-                <Text style={s.ticketModalCash}>{t.cashAmount(lastTicket?.amount)}</Text>
+                <Text style={s.ticketModalCash}><Ionicons name="cash-outline" size={20} color="#16A34A" /> {t.cashAmount(lastTicket?.amount)}</Text>
               )}
               <View style={[s.ticketModalDivider, { backgroundColor: T.ticketDivider }]} />
               <Text style={[s.ticketModalInfo, { color: T.ticketInfo }]}>{t.driver} · {lastTicket?.driverName}</Text>
@@ -1512,26 +1570,8 @@ export default function DriverMapScreen({ navigation, route }) {
           </View>
         </Modal>
 
-        {/* AD PROMPT */}
-        {!isNavigating && !adWatched && (
-          <View style={[s.adPromptCard, { backgroundColor: T.surface, borderColor: T.adBorder }]}>
-            <View style={s.adPromptTop}>
-              <View style={[s.adPromptDot, { backgroundColor: ACCENT }]} />
-              <Text style={[s.adPromptTitle, { color: T.text }]}>{t.spotsNearYou}</Text>
-            </View>
-            <Text style={[s.adPromptSub, { color: T.textMuted }]}>{t.watchAdSub}</Text>
-            <TouchableOpacity
-              style={[s.adPromptBtn, { backgroundColor: ACCENT }]}
-              onPress={() => navigation.navigate("AdScreen", { nextScreen: "DriverMap", params: { driverId, driverName } })}
-              accessibilityRole="button" accessibilityLabel={t.watchAd}
-            >
-              <Text style={[s.adPromptBtnText, { color: T.bg }]}>{t.watchAd}</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
         {/* BOTTOM SHEET */}
-        {!isNavigating && adWatched && (
+        {!isNavigating && (
           <Animated.View style={[s.bottomSheet, { height: sheetHeight, backgroundColor: T.surface }]}>
 
             <View {...sheetPanResponder.panHandlers}>
@@ -1615,7 +1655,7 @@ export default function DriverMapScreen({ navigation, route }) {
                 </View>
               )}
 
-              {lotsSource !== "loading" && filteredLots.map((lot) => {
+              {lotsSource !== "loading" && filteredLots.map((lot, lotIndex) => {
                 const active     = selectedLot?.id === lot.id;
                 const isClosed   = lot.isOnline === false;
                 const isAI       = lot.id === recommendedLotId;
@@ -1626,6 +1666,7 @@ export default function DriverMapScreen({ navigation, route }) {
 
                 return (
                   <TouchableOpacity key={lot.id}
+                    ref={lotIndex === 0 ? (node) => { tutorialTargetsRef.current.parkingList = node; } : undefined}
                     style={[
                       s.lotRow,
                       { borderBottomColor: T.border },
@@ -1633,7 +1674,7 @@ export default function DriverMapScreen({ navigation, route }) {
                       isClosed && s.lotRowClosed,
                     ]}
                     onPress={() => !isClosed && handleSelectLot(lot)}
-                    onLongPress={() => adWatched && handleLongPressLot(lot)}
+                    onLongPress={() => handleLongPressLot(lot)}
                     disabled={isClosed} activeOpacity={0.75}
                     accessibilityRole="button"
                     accessibilityLabel={`${lot.name}, ${isClosed ? t.closed : `${lot.available} ${t.spotsFree(lot.available)} / ${lot.capacity}`}, ${getTarifLabel(lot)}`}
@@ -1643,7 +1684,7 @@ export default function DriverMapScreen({ navigation, route }) {
                     <View style={s.lotText}>
                       <View style={s.lotNameRow}>
                         <Text style={[s.lotName, { color: T.text }, isClosed && { color: T.textMuted }]} numberOfLines={1}>{lot.name}</Text>
-                        {isSaved && !isClosed && <Text style={s.savedStar}>⭐</Text>}
+                        {isSaved && !isClosed && <Ionicons name="star" size={12} color="#EAB308" />}
                         {isAI && !isClosed && (
                             <View style={[s.badgeAI,     { backgroundColor: T.badgeAI }]}>
                             <Text style={[s.badgeAIText, { color: ACCENT }]}>{t.recommended}</Text>
@@ -1701,6 +1742,7 @@ export default function DriverMapScreen({ navigation, route }) {
               )}
               <View style={s.confirmButtons}>
                 <TouchableOpacity
+                  ref={(node) => { tutorialTargetsRef.current.navigate = node; }}
                   style={[s.navigateBtn, { borderColor: ACCENT }, confirmDisabled && s.btnDisabled]}
                   onPress={() => activeLot && handleNavigate(activeLot)} disabled={confirmDisabled}
                   accessibilityRole="button" accessibilityLabel={t.navigate}
@@ -1708,6 +1750,7 @@ export default function DriverMapScreen({ navigation, route }) {
                   <Text style={[s.navigateBtnText, { color: ACCENT }]}>{t.navigate}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
+                  ref={(node) => { tutorialTargetsRef.current.reserve = node; }}
                   style={[s.reserveBtn, { backgroundColor: ACCENT }, confirmDisabled && { backgroundColor: T.border, borderWidth: 1, borderColor: T.borderMid }]}
                   onPress={handleReserve} disabled={confirmDisabled}
                   accessibilityRole="button" accessibilityLabel={t.reserve}
@@ -1721,7 +1764,23 @@ export default function DriverMapScreen({ navigation, route }) {
         )}
 
         {/* DRAWER */}
-        <DrawerMenuScreen visible={drawerVisible} onClose={() => setDrawerVisible(false)} navigation={navigation} userName={driverName || t.driver} userRole="driver" avatar={userAvatar} />
+        <DrawerMenuScreen
+          visible={drawerVisible}
+  onClose={() => setDrawerVisible(false)}
+  navigation={navigation}
+  userName={driverName || t.driver}
+  userRole="driver"
+  avatar={userAvatar}
+  onNameChange={setDriverName}
+/>
+      <ParkiTutorialLauncher
+        autoShow
+        tour="driver"
+        showButton={false}
+        overlayStyle={{ position: "absolute", top: 104, left: 12, right: 12, zIndex: 45 }}
+        targetRefs={tutorialTargetsRef}
+        rootRef={tutorialRootRef}
+      />
       </View>
     </TouchableWithoutFeedback>
   );
@@ -1840,18 +1899,6 @@ const makeStyles = (T) => StyleSheet.create({
     shadowColor: "#000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.2, shadowRadius: 8, elevation: 10,
   },
   toastText: { fontWeight: "700", fontSize: 13 },
-
-  adPromptCard: {
-    position: "absolute", bottom: 24, left: 16, right: 16,
-    borderRadius: 22, padding: 20, borderWidth: 1,
-    shadowColor: "#000", shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 12,
-  },
-  adPromptTop:    { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 },
-  adPromptDot:    { width: 8, height: 8, borderRadius: 4 },
-  adPromptTitle:  { fontSize: 14, fontWeight: "800", flex: 1 },
-  adPromptSub:    { fontSize: 12, marginBottom: 16 },
-  adPromptBtn:    { borderRadius: 14, paddingVertical: 13, alignItems: "center" },
-  adPromptBtnText:{ fontWeight: "900", fontSize: 14 },
 
   bottomSheet: {
     position: "absolute", left: 0, right: 0, bottom: 0,

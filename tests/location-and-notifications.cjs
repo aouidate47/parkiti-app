@@ -28,6 +28,8 @@ test('new booking targets both roles; cash request targets only its driver',()=>
 test('payment, arrival, dispute and cancellation target the correct people',()=>{
  for(const [status,uids] of [['paid',['guard']],['confirmed',['driver']],['disputed',['guard']],['cancelled',['driver','guard']]])assert.deepEqual(reservationMessages(r,{...r,status}).map(x=>x.uid),uids);
 });
-test('unrelated writes and deletion produce no duplicate status notifications',()=>{
- assert.deepEqual(reservationMessages(r,{...r,driverArrivedAt:123}),[]);assert.deepEqual(reservationMessages(r,null),[]);
+test('arrival targets the guard once; unrelated writes and deletion do not notify',()=>{
+ assert.deepEqual(reservationMessages(r,{...r,driverArrivedAt:123}).map(m=>m.uid),['guard']);
+ assert.deepEqual(reservationMessages({...r,driverArrivedAt:123},{...r,driverArrivedAt:123}),[]);
+ assert.deepEqual(reservationMessages(r,{...r,unrelated:true}),[]);assert.deepEqual(reservationMessages(r,null),[]);
 });

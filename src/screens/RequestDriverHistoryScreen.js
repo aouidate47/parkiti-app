@@ -16,6 +16,7 @@ import { collection, query, where, orderBy, getDocs, onSnapshot } from "firebase
 import { db, auth } from "../config/firebase";
 import { SHADOW, useTheme } from "../config/theme";
 import { useLang, useT } from "../config/i18n";
+import { Ionicons } from "@expo/vector-icons";
 
 const STATUS_COLORS = {
   pending:   "#eab308",
@@ -80,7 +81,7 @@ export default function RequestDriverHistoryScreen({ navigation }) {
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         {reservations.length === 0 ? (
           <View style={styles.emptyBox}>
-            <Text style={styles.emptyIcon}>📋</Text>
+            <Ionicons name="clipboard-outline" size={48} color={theme.brandAccent} style={{ marginBottom: 12 }} />
             <Text style={styles.emptyTitle}>{t.noHistory}</Text>
             <Text style={styles.emptySub}>{t.noReservationsSub}</Text>
           </View>

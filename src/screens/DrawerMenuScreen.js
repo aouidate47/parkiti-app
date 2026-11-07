@@ -1,11 +1,11 @@
 // ─────────────────────────────────────────────
-//  DRAWER MENU SCREEN -- PARKITI
+//  DRAWER MENU SCREEN -- PARKITI (FIXED)
 // ─────────────────────────────────────────────
 
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import {
   Animated, Dimensions, StyleSheet, Text, TextInput, TouchableOpacity,
-  TouchableWithoutFeedback, View, ScrollView, Modal, Easing, PanResponder,
+  View, ScrollView, Modal, Easing, PanResponder,
   ActivityIndicator,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -22,21 +22,25 @@ import { getAvatarSource, AVATAR_IDS } from "../config/avatars";
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const DRAWER_WIDTH = SCREEN_WIDTH * 0.82;
 
+// Modal card width = screen - overlay padding (32*2) - card padding (24*2) - border (2)
+// 4 avatars per row with 12px gaps
+const AVATAR_GAP  = 12;
+const AVATAR_SIZE = Math.min(64, Math.floor((SCREEN_WIDTH - 64 - 48 - 2 - AVATAR_GAP * 3) / 4));
+
 // Brand lime accent — stays fixed regardless of light/dark mode
-// (matches the LIME used across the rest of the app's brand elements)
 const LIME = "#C0F01F";
 
 // `roles` controls which role sees each item.
 // "saved" is driver-only — guards manage their lot from the dashboard.
 const MENU_ITEMS = [
-  { id: "home",          labelKey: "home",              icon: "home-outline",               roles: ["driver", "guard"] },
   { id: "history",       labelKey: "historyRequests",    icon: "time-outline",               roles: ["driver", "guard"] },
   { id: "saved",         labelKey: "savedPlaces",        icon: "bookmark-outline",           roles: ["driver"]          },
+  { id: "wallet",        labelKey: "WalletCard",         icon: "wallet-outline",             roles: ["driver"]          },
   { id: "notifications", labelKey: "notificationsTitle", icon: "notifications-outline",      roles: ["driver", "guard"] },
-  { id: "safety",        labelKey: "security",          icon: "shield-outline",             roles: ["driver", "guard"] },
-  { id: "settings",      labelKey: "settings",          icon: "settings-outline",           roles: ["driver", "guard"] },
-  { id: "help",          labelKey: "help",              icon: "information-circle-outline", roles: ["driver", "guard"] },
-  { id: "support",       labelKey: "support",           icon: "chatbubble-outline",         roles: ["driver", "guard"] },
+  { id: "safety",        labelKey: "security",           icon: "shield-outline",             roles: ["driver", "guard"] },
+  { id: "settings",      labelKey: "settings",           icon: "settings-outline",           roles: ["driver", "guard"] },
+  { id: "help",          labelKey: "help",               icon: "information-circle-outline", roles: ["driver", "guard"] },
+  { id: "support",       labelKey: "support",            icon: "chatbubble-outline",         roles: ["driver", "guard"] },
 ];
 
 const StarRating = ({ rating, count, theme }) => (
@@ -59,45 +63,81 @@ export default function DrawerMenuScreen({
   navigation,
   userName     = "Utilisateur",
   userRole     = "driver",
-  userStars    = 5.0,
+  userStars    = 0.0,
   ratingsCount = 0,
   avatar       = null,
+  onNameChange = null,
 }) {
+
   const t = useT();
   const theme = useTheme();
   const s = useMemo(() => styles(theme), [theme]);
 
   const translateX     = useRef(new Animated.Value(DRAWER_WIDTH)).current;
   const overlayOpacity = useRef(new Animated.Value(0)).current;
-  const dragStart = useRef(0);
+  const dragStart      = useRef(0);
 
+  // Always points to the latest onClose, so the PanResponder (created once)
+  // never calls a stale version.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Width of the visible strip of the main screen (left of the drawer)
+  const STRIP_WIDTH = SCREEN_WIDTH - DRAWER_WIDTH;
+  const touchStartedOnStrip = useRef(false);
+
+  const animateClose = () => {
+    Animated.parallel([
+      Animated.timing(translateX,     { toValue: DRAWER_WIDTH, duration: 220, easing: Easing.in(Easing.cubic), useNativeDriver: true }),
+      Animated.timing(overlayOpacity, { toValue: 0,            duration: 220, easing: Easing.in(Easing.cubic), useNativeDriver: true }),
+    ]).start(() => { onCloseRef.current && onCloseRef.current(); });
+  };
+
+  // ONE responder handles both:
+  //  - a tap on the visible strip  -> close
+  //  - a swipe to the right        -> follow finger, close if far/fast enough
   const panResponder = useRef(PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 6,
-    onPanResponderGrant: () => {
-      // capture current animated value
+    // A touch that begins on the strip is ours (no Pressable needed)
+    onStartShouldSetPanResponder: (e) => e.nativeEvent.pageX < STRIP_WIDTH,
+    // A rightward horizontal move anywhere (e.g. on the drawer) is ours too
+    onMoveShouldSetPanResponderCapture: (_, g) =>
+      g.dx > 8 && Math.abs(g.dx) > Math.abs(g.dy),
+    onPanResponderGrant: (e) => {
+      touchStartedOnStrip.current = e.nativeEvent.pageX < STRIP_WIDTH;
       translateX.stopAnimation((v) => { dragStart.current = v; });
     },
     onPanResponderMove: (_, g) => {
-      const proposed = dragStart.current + g.dx;
-      const clamped = Math.min(Math.max(proposed, 0), DRAWER_WIDTH);
+      const clamped = Math.min(Math.max(dragStart.current + g.dx, 0), DRAWER_WIDTH);
       translateX.setValue(clamped);
       overlayOpacity.setValue(1 - clamped / DRAWER_WIDTH);
     },
     onPanResponderRelease: (_, g) => {
+      const moved = Math.abs(g.dx) > 10 || Math.abs(g.dy) > 10;
+
+      // Simple tap on the strip -> close
+      if (touchStartedOnStrip.current && !moved) {
+        animateClose();
+        return;
+      }
+
+      // Otherwise it was a swipe
       const endPos = dragStart.current + g.dx;
       const shouldClose = g.vx > 0.5 || endPos > DRAWER_WIDTH * 0.45;
       if (shouldClose) {
-        Animated.parallel([
-          Animated.timing(translateX,     { toValue: DRAWER_WIDTH, duration: 220, easing: Easing.in(Easing.cubic),  useNativeDriver: true }),
-          Animated.timing(overlayOpacity, { toValue: 0,            duration: 220, easing: Easing.in(Easing.cubic),  useNativeDriver: true }),
-        ]).start(() => onClose && onClose());
+        animateClose();
       } else {
         Animated.parallel([
-          Animated.timing(translateX,     { toValue: 0,            duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
-          Animated.timing(overlayOpacity, { toValue: 1,            duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+          Animated.timing(translateX,     { toValue: 0, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+          Animated.timing(overlayOpacity, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
         ]).start();
       }
+    },
+    // If something steals the gesture, snap back to open
+    onPanResponderTerminate: () => {
+      Animated.parallel([
+        Animated.timing(translateX,     { toValue: 0, duration: 200, useNativeDriver: true }),
+        Animated.timing(overlayOpacity, { toValue: 1, duration: 200, useNativeDriver: true }),
+      ]).start();
     },
   })).current;
 
@@ -113,8 +153,8 @@ export default function DrawerMenuScreen({
     ratingCount: 0,
   });
 
-  useEffect(() => {
-  if (!visible) return;                 // only load while the drawer is open
+ useEffect(() => {
+  if (!visible) return; // only load while the drawer is open
   const uid = auth.currentUser?.uid;
   if (!uid) return;
 
@@ -122,8 +162,8 @@ export default function DrawerMenuScreen({
   (async () => {
     try {
       const snap = await getDoc(doc(db, "publicProfiles", uid));
-      if (!active || !snap.exists()) return;
-      const data = snap.data();
+      if (!active) return;
+      const data = snap.exists() ? snap.data() : {};
       setLiveRating({
         ratingSum: data.ratingSum || 0,
         ratingCount: data.ratingCount || 0,
@@ -137,7 +177,9 @@ export default function DrawerMenuScreen({
     }
   })();
 
-  return () => { active = false; };
+  return () => {
+    active = false;
+  };
 }, [visible]);
 
   const drawerRating = Number(userStars) > 0 || Number(ratingsCount) > 0
@@ -163,7 +205,6 @@ export default function DrawerMenuScreen({
   }, [userName]);
 
   useEffect(() => {
-    // Use a smooth timing animation (ease-out) for a more pleasant drawer slide
     if (visible) {
       Animated.parallel([
         Animated.timing(translateX,     { toValue: 0,            duration: 300, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
@@ -191,6 +232,7 @@ export default function DrawerMenuScreen({
       );
     }
     else if (item.id === "saved")         { navigation.navigate("SavedPlaces"); }
+    else if (item.id === "wallet")        { navigation.navigate("WalletCard"); }
     else if (item.id === "notifications") { navigation.navigate("Notifications"); }
     else if (item.id === "safety")        { navigation.navigate("Security"); }
     else if (item.id === "settings")      { navigation.navigate("Settings"); }
@@ -211,18 +253,19 @@ export default function DrawerMenuScreen({
     .split(" ").map((w) => w[0]).join("").toUpperCase().slice(0, 2);
 
   const handleSaveName = async () => {
-    const trimmed = editingName.trim();
-    if (!trimmed || trimmed === displayName || savingName) return;
-    setSavingName(true);
-    try {
-      await updateUserProfile(auth.currentUser.uid, { name: trimmed });
-      setDisplayName(trimmed);
-    } catch (e) {
-      console.error("updateName error:", e);
-    } finally {
-      setSavingName(false);
-    }
-  };
+  const trimmed = editingName.trim();
+  if (!trimmed || trimmed === displayName || savingName) return;
+  setSavingName(true);
+  try {
+    await updateUserProfile(auth.currentUser.uid, { name: trimmed });
+    setDisplayName(trimmed);
+    onNameChange && onNameChange(trimmed);
+  } catch (e) {
+    console.error("updateName error:", e);
+  } finally {
+    setSavingName(false);
+  }
+};
 
   const handlePickAvatar = async (id) => {
     if (savingAvatar || id === currentAvatar) { setAvatarModal(false); return; }
@@ -239,16 +282,16 @@ export default function DrawerMenuScreen({
   };
 
   const handleChooseFromGallery = async () => {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return;
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.7,
-    });
-    if (result.canceled) return;
-    await uploadAndSaveCustomPhoto(result.assets[0].uri);
+  const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+  if (!perm.granted) return;
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ["images"],
+    allowsEditing: true,
+    aspect: [1, 1],
+    quality: 0.7,
+  });
+  if (result.canceled) return;
+  await uploadAndSaveCustomPhoto(result.assets[0].uri);
   };
 
   const handleTakePhoto = async () => {
@@ -281,17 +324,20 @@ export default function DrawerMenuScreen({
 
   return (
     <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
-
-      {/* Overlay */}
-      <TouchableWithoutFeedback onPress={onClose}>
-        <Animated.View style={[s.overlay, { opacity: overlayOpacity }]} />
-      </TouchableWithoutFeedback>
-
-      {/* Drawer panel */}
-      <Animated.View
-        style={[s.drawer, { transform: [{ translateX }] }]}
+      {/* One root View: swipe handlers live here so a right swipe works anywhere */}
+      <View
+        style={{ flex: 1 }}
         {...panResponder.panHandlers}
       >
+
+      {/* Dim background (visual only, ignores touches) */}
+      <Animated.View
+        pointerEvents="none"
+        style={[s.overlay, { opacity: overlayOpacity }]}
+      />
+
+      {/* Drawer panel */}
+      <Animated.View style={[s.drawer, { transform: [{ translateX }] }]}>
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 28 }}>
 
           {/* Profile */}
@@ -306,8 +352,15 @@ export default function DrawerMenuScreen({
               <Text style={s.profileName}>{displayName}</Text>
               <StarRating rating={drawerRating.rating} count={drawerRating.count} theme={theme} />
             </View>
-            <TouchableOpacity style={s.profileArrow} onPress={() => setAvatarModal(true)}>
-              <Ionicons name="chevron-forward" size={22} color={theme.textMuted} />
+            <TouchableOpacity
+              style={s.profileEditBtn}
+              onPress={() => setAvatarModal(true)}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Modifier le profil"
+            >
+              <Ionicons name="create-outline" size={22} color={LIME} />
             </TouchableOpacity>
           </View>
 
@@ -353,18 +406,16 @@ export default function DrawerMenuScreen({
           <TouchableOpacity
             style={s.logoutRow}
             onPress={async () => {
-  onClose();
-  try {
-    await logoutUser();
-    navigation.reset({ index: 0, routes: [{ name: "Login" }] });
-  } catch (_) {}
-}}
+              onClose();
+              try {
+                await logoutUser();
+                navigation.reset({ index: 0, routes: [{ name: "Login" }] });
+              } catch (_) {}
+            }}
           >
             <Ionicons name="log-out-outline" size={20} color="#dc2626" />
             <Text style={s.logoutText}>{t.logout}</Text>
           </TouchableOpacity>
-
-          {/* dev-only section removed */}
 
         </ScrollView>
       </Animated.View>
@@ -415,8 +466,32 @@ export default function DrawerMenuScreen({
       <Modal visible={avatarModal} transparent animationType="fade" onRequestClose={() => setAvatarModal(false)}>
         <View style={s.rateOverlay}>
           <View style={s.rateModal}>
+
+            {/* ── Close (top-right corner of the card) ── */}
+            <TouchableOpacity
+              style={s.avatarCloseBtn}
+              onPress={() => setAvatarModal(false)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            >
+              <Ionicons name="close" size={18} color={theme.textMuted} />
+            </TouchableOpacity>
+
             <Text style={s.rateTitle}>Votre profil</Text>
             <Text style={s.rateSub}>Modifiez votre nom et votre photo.</Text>
+
+            {/* ── Live preview ── */}
+            <View style={s.previewWrap}>
+              <View style={s.previewRing}>
+                {currentAvatar
+                  ? <Image source={getAvatarSource(currentAvatar)} style={s.previewImage} />
+                  : <Text style={s.previewInitials}>{initials}</Text>}
+                {savingAvatar && (
+                  <View style={s.previewLoading}>
+                    <ActivityIndicator color={LIME} />
+                  </View>
+                )}
+              </View>
+            </View>
 
             {/* ── Name editor ── */}
             <View style={s.nameEditRow}>
@@ -442,38 +517,64 @@ export default function DrawerMenuScreen({
               </TouchableOpacity>
             </View>
 
-            <View style={{ height: 18 }} />
+            <View style={{ height: 22 }} />
 
             {/* ── Avatar picker ── */}
+            <Text style={s.sectionLabel}>{t.chooseAvatar ?? "Choisir un avatar"}</Text>
             <View style={s.avatarGrid}>
-              {AVATAR_IDS.map((id) => (
-                <TouchableOpacity
-                  key={id}
-                  onPress={() => handlePickAvatar(id)}
-                  disabled={savingAvatar}
-                  style={[s.avatarOption, currentAvatar === id && s.avatarOptionActive]}
-                >
-                  <Image source={getAvatarSource(id)} style={s.avatarOptionImage} />
-                </TouchableOpacity>
-              ))}
+              {AVATAR_IDS.map((id) => {
+                const selected = currentAvatar === id;
+                return (
+                  <TouchableOpacity
+                    key={id}
+                    onPress={() => handlePickAvatar(id)}
+                    disabled={savingAvatar}
+                    activeOpacity={0.8}
+                    style={[s.avatarOption, selected && s.avatarOptionActive, savingAvatar && { opacity: 0.5 }]}
+                  >
+                    <Image source={getAvatarSource(id)} style={s.avatarOptionImage} />
+                    {selected && (
+                      <View style={s.avatarCheck}>
+                        <Ionicons name="checkmark" size={11} color="#111" />
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
             </View>
+
+            {/* ── Custom photo ── */}
+            <Text style={s.sectionLabel}>{t.orUsePhoto ?? "Ou utiliser votre photo"}</Text>
             <View style={s.customPhotoRow}>
-              <TouchableOpacity style={s.customPhotoBtn} onPress={handleChooseFromGallery} disabled={savingAvatar}>
-                <Ionicons name="images-outline" size={18} color={theme.text} />
+              <TouchableOpacity
+                style={[s.customPhotoBtn, savingAvatar && { opacity: 0.5 }]}
+                onPress={handleChooseFromGallery}
+                disabled={savingAvatar}
+                activeOpacity={0.8}
+              >
+                <View style={s.customPhotoIcon}>
+                  <Ionicons name="images-outline" size={18} color={LIME} />
+                </View>
                 <Text style={s.customPhotoBtnText}>{t.gallery}</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={s.customPhotoBtn} onPress={handleTakePhoto} disabled={savingAvatar}>
-                <Ionicons name="camera-outline" size={18} color={theme.text} />
+              <TouchableOpacity
+                style={[s.customPhotoBtn, savingAvatar && { opacity: 0.5 }]}
+                onPress={handleTakePhoto}
+                disabled={savingAvatar}
+                activeOpacity={0.8}
+              >
+                <View style={s.customPhotoIcon}>
+                  <Ionicons name="camera-outline" size={18} color={LIME} />
+                </View>
                 <Text style={s.customPhotoBtnText}>{t.camera}</Text>
               </TouchableOpacity>
             </View>
 
-            <TouchableOpacity style={s.avatarCloseBtn} onPress={() => setAvatarModal(false)}>
-              <Ionicons name="close" size={20} color={theme.textMuted} />
-            </TouchableOpacity>
           </View>
         </View>
       </Modal>
+
+      </View>
 
     </Modal>
   );
@@ -514,17 +615,36 @@ const styles = (theme) => StyleSheet.create({
   },
   avatarText:        { color: "#111", fontWeight: "900", fontSize: 18 },
   avatarImage:       { width: 52, height: 52, borderRadius: 26 },
-  avatarGrid:        { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 14, marginBottom: 20 },
-  avatarOption:      { width: 60, height: 60, borderRadius: 30, borderWidth: 2, borderColor: "transparent", overflow: "hidden" },
-  avatarOptionActive:{ borderColor: LIME },
-  avatarOptionImage: { width: "100%", height: "100%" },
-  customPhotoRow:    { flexDirection: "row", gap: 12, width: "100%", marginBottom: 16 },
-  customPhotoBtn:    { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: 12, paddingVertical: 12, borderWidth: 1, borderColor: theme.border },
-  customPhotoBtnText:{ color: theme.text, fontWeight: "700", fontSize: 13 },
-  avatarCloseBtn: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: theme.border, justifyContent: "center", alignItems: "center" },
+
+  // Preview
+  previewWrap:    { alignItems: "center", marginBottom: 18 },
+  previewRing:    { width: 96, height: 96, borderRadius: 48, borderWidth: 3, borderColor: LIME, padding: 3, justifyContent: "center", alignItems: "center", backgroundColor: theme.bg },
+  previewImage:   { width: "100%", height: "100%", borderRadius: 45 },
+  previewInitials:{ color: theme.text, fontSize: 28, fontWeight: "900" },
+  previewLoading: { ...StyleSheet.absoluteFillObject, borderRadius: 48, backgroundColor: "rgba(0,0,0,0.55)", justifyContent: "center", alignItems: "center" },
+
+  // Section labels
+  sectionLabel: { alignSelf: "flex-start", color: theme.textMuted, fontSize: 11, fontWeight: "800", letterSpacing: 0.8, textTransform: "uppercase", marginBottom: 10 },
+
+  // Avatar grid
+  avatarGrid:         { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: AVATAR_GAP, marginBottom: 20, width: "100%" },
+  avatarOption:       { width: AVATAR_SIZE, height: AVATAR_SIZE, borderRadius: AVATAR_SIZE / 2, borderWidth: 2.5, borderColor: "transparent", padding: 2 },
+  avatarOptionActive: { borderColor: LIME },
+  avatarOptionImage:  { width: "100%", height: "100%", borderRadius: AVATAR_SIZE / 2 },
+  avatarCheck:        { position: "absolute", bottom: -2, right: -2, width: 20, height: 20, borderRadius: 10, backgroundColor: LIME, borderWidth: 2, borderColor: theme.surface, justifyContent: "center", alignItems: "center" },
+
+  // Custom photo
+  customPhotoRow:     { flexDirection: "row", gap: 12, width: "100%" },
+  customPhotoBtn:     { flex: 1, flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.bg },
+  customPhotoIcon:    { width: 34, height: 34, borderRadius: 17, backgroundColor: "rgba(192,240,31,0.12)", justifyContent: "center", alignItems: "center" },
+  customPhotoBtnText: { color: theme.text, fontWeight: "700", fontSize: 13 },
+
+  // Close
+  avatarCloseBtn: { position: "absolute", top: 12, right: 12, width: 32, height: 32, borderRadius: 16, backgroundColor: theme.bg, borderWidth: 1, borderColor: theme.border, justifyContent: "center", alignItems: "center", zIndex: 5 },
+
   profileInfo:       { flex: 1 },
   profileName:       { color: theme.text, fontSize: 18, fontWeight: "700", marginBottom: 4 },
-  profileArrow:      { paddingLeft: 8 },
+  profileEditBtn:    { paddingLeft: 8, justifyContent: "center", alignItems: "center" },
 
   // Name editor (inside the avatar/profile modal)
   nameEditRow:    { flexDirection: "row", alignItems: "center", gap: 10, width: "100%" },
@@ -555,11 +675,6 @@ const styles = (theme) => StyleSheet.create({
     paddingHorizontal: 28, paddingVertical: 16, gap: 12,
   },
   logoutText: { color: "#dc2626", fontWeight: "700", fontSize: 15 },
-
-  devSection: { marginHorizontal: 16, marginTop: 8, gap: 8 },
-  devLabel:   { color: theme.textMuted, fontSize: 10, fontWeight: "800", letterSpacing: 1.5, marginBottom: 4 },
-  devBtn:     { padding: 12, borderRadius: 8, alignItems: "center" },
-  devBtnText: { fontWeight: "800", color: "#111", fontSize: 13 },
 
   rateOverlay: {
     flex: 1, backgroundColor: theme.overlay,

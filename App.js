@@ -9,7 +9,9 @@ import { ArchivoBlack_400Regular } from "@expo-google-fonts/archivo-black";
 import { Anton_400Regular } from "@expo-google-fonts/anton";
 import * as SplashScreen from "expo-splash-screen";
 import AppNavigator from "./src/navigation/AppNavigator";
-import { StripeProvider } from "@stripe/stripe-react-native";
+// DEMO-ONLY
+import DemoBanner from "./src/demo/DemoBanner";
+// END DEMO-ONLY
 import { Text, Platform } from "react-native";
 import { LangProvider } from "./src/config/i18n";
 import { auth } from "./src/config/firebase";
@@ -77,10 +79,11 @@ export default function App() {
 
   return (
     <LangProvider defaultLang="fr">
-      <StripeProvider publishableKey="pk_test_51TiK79JlbGB9KA8RFQrc8quD9OT9nJMflnUFqD9QBpOTwvcLS7wmtb4QIE6fONcXZrX1y18uLI30dbRMWrnmnD7G00mPjWz9Pk">
-        <StatusBar style="light" />
-        <AppNavigator />
-      </StripeProvider>
+      <StatusBar style="light" />
+      <AppNavigator />
+      {/* DEMO-ONLY */}
+      <DemoBanner />
+      {/* END DEMO-ONLY */}
     </LangProvider>
   );
 }

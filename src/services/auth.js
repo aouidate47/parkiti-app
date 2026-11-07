@@ -5,15 +5,33 @@
 
 import {
   signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
+
   signOut,
   onAuthStateChanged,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
 } from "firebase/auth";
 import { doc, setDoc, getDoc, updateDoc } from "firebase/firestore";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { auth, db } from "../config/firebase";
-import { getRandomAvatarId } from "../config/avatars";
-import { createPublicProfile, updatePublicProfile } from "./firestore";
+import { updatePublicProfile } from "./firestore";
+import { apiRequest } from "./apiClient";
+import { pseudoEmailFromPhone } from "../utils/phone";
+// DEMO-ONLY
+import { isDemoMode } from "../demo/isDemoMode";
+import { getDemoProfile, registerDemoPhoneUser, sendDemoOtp, verifyDemoOtp } from "../demo/demoAuth";
+// END DEMO-ONLY
+
+export const changeUserPassword = async (currentPassword, newPassword) => {
+  const user = auth.currentUser;
+  if (!user?.email || !user.providerData.some(provider => provider.providerId === 'password')) {
+    throw new Error('Password sign-in is required.');
+  }
+  await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, currentPassword));
+  if (auth.currentUser?.uid !== user.uid) throw new Error('Account changed. Sign in again.');
+  await updatePassword(user, newPassword);
+};
 
 // ── Client-side login lockout (first layer only) ──
 // Keyed by whatever string is passed as `email` — since the app now logs
@@ -48,44 +66,37 @@ const setFailedAttempts = async (email, data) => {
   }
 };
 
-// Register a new user (driver or guard)
-// NOTE: no sendEmailVerification here — `email` is a synthetic address
-// derived from the phone number (see utils/phone.js), not a real inbox,
-// so a verification email would never be deliverable. If you want a
-// verification step later, it needs to be phone-based (OTP), not email.
-export const registerUser = async (email, password, name, role, phone, extra = {}) => {
-  const cred = await createUserWithEmailAndPassword(auth, email, password);
-  await setDoc(doc(db, "users", cred.user.uid), {
-    name,
-    email,
-    phone,
-    role,
-    lotId: null,
-    avatarId: getRandomAvatarId(),
-    createdAt: new Date().toISOString(),
-    ...extra,   // ← spreads in { cin } for guards, {} for drivers
-  });
-
-  // Mirror the public-facing subset into publicProfiles/{uid} so other
-  // users (the driver/guard on the other side of a reservation) can view
-  // this profile — the users/{uid} doc itself is only readable by its owner.
-  try {
-    await createPublicProfile({
-      uid: cred.user.uid,
-      name,
-      avatar: null,
-      role,
-      createdAt: new Date().toISOString(),
-    });
-  } catch (e) {
-    console.error("createPublicProfile error:", e);
-    // Non-fatal — registration still succeeds; profile viewing/rating for
-    // this user just won't work until publicProfiles/{uid} exists.
-  }
-
-  return cred.user;
+export const sendPhoneVerificationCode = (phone) => {
+  // DEMO-ONLY
+  if (isDemoMode()) return sendDemoOtp(phone);
+  // END DEMO-ONLY
+  return apiRequest('/send-otp', { phone, channel: 'whatsapp' }, false);
 };
 
+export const verifyPhoneVerificationCode = (phone, challengeId, code) => {
+  // DEMO-ONLY
+  if (isDemoMode()) return verifyDemoOtp(phone, challengeId, code);
+  // END DEMO-ONLY
+  return apiRequest('/verify-otp', { phone, challengeId, code }, false);
+};
+
+export const registerPhoneUser = async (phone, password, name, role, verification = {}) => {
+  // DEMO-ONLY
+  if (isDemoMode()) return registerDemoPhoneUser(phone, password, name, role);
+  // END DEMO-ONLY
+  const { challengeId, proof } = verification;
+  await apiRequest('/register', {
+    phone,
+    password,
+    name,
+    role,
+    challengeId,
+    proof,
+  }, false);
+
+  const email = pseudoEmailFromPhone(phone);
+  return (await signInWithEmailAndPassword(auth, email, password)).user;
+};
 // Keeps publicProfiles/{uid} in sync whenever name/avatar change (e.g. from
 // DrawerMenuScreen's profile editor). Firestore rules only allow the owner
 // to update these two fields (plus lotId, set separately by GuardSetupScreen)
@@ -141,6 +152,18 @@ export const loginUser = async (email, password) => {
 
 // Get user profile (role, name, assigned lot for guards)
 export const getUserProfile = async (uid) => {
+  // DEMO-ONLY
+  if (isDemoMode()) {
+    const localProfile = await getDemoProfile(uid, auth.currentUser?.email);
+    if (localProfile) {
+      try {
+        const snap = await getDoc(doc(db, "users", uid));
+        if (snap.exists()) return { ...localProfile, ...snap.data() };
+      } catch (_) {}
+      return localProfile;
+    }
+  }
+  // END DEMO-ONLY
   const snap = await getDoc(doc(db, "users", uid));
   return snap.exists() ? snap.data() : null;
 };

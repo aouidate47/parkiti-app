@@ -19,6 +19,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { SHADOW, useTheme } from "../config/theme";
+import { ParkiTutorialLauncher } from "../components/ParkiTutorial";
 
 // Enable LayoutAnimation on Android
 if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -188,6 +189,10 @@ export default function HelpDriverScreen({ navigation }) {
           </View>
         </View>
 
+        <View style={{ flexDirection: "row", justifyContent: "center", marginBottom: 18 }}>
+          <ParkiTutorialLauncher tour="driver" label="Map tour" />
+        </View>
+
         {/* Topics */}
         {DRIVER_TOPICS.map((topic, i) => (
           <TopicSection key={i} topic={topic} styles={styles} theme={theme} />
@@ -209,7 +214,7 @@ export default function HelpDriverScreen({ navigation }) {
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.contactBtnOutline}
-              onPress={() => Linking.openURL("mailto:support@Parkiti.ma")}
+              onPress={() => Linking.openURL("mailto:support@Parkiti.app")}
             >
               <Ionicons name="mail-outline" size={16} color={theme.brandAccent} />
               <Text style={styles.contactBtnTextLight}>Email</Text>

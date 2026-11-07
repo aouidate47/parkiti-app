@@ -9,6 +9,16 @@ lerna-debug.log*
 
 node_modules
 .env
+.env.*
+!.env.example
+**/.env.*
+!**/.env.example
+*serviceAccount*.json
+*service-account*.json
+*firebase-adminsdk*.json
+*.pem
+*.key
+security-scan.local.json
 **/.env
 .expo/
 .expo

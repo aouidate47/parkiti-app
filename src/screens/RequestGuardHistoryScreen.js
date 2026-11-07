@@ -13,7 +13,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { collection, query, where, getDocs, getDoc, doc, onSnapshot } from "firebase/firestore";
 import { db, auth } from "../config/firebase";
-import { subscribeToPendingReservations, confirmReservation, cancelReservation } from "../services/firestore";
+import { subscribeToPendingReservations, confirmReservation, cancelReservation, completeReservation } from "../services/firestore";
 import { SHADOW, useTheme } from "../config/theme";
 import { useLang, useT } from "../config/i18n";
 
@@ -27,10 +27,10 @@ const STATUS_COLORS = {
 };
 
 const getPaymentIcon = (method) => {
-  if (method === "cartebancaire") return "💳";
-  if (method === "especes")       return "💵";
-  if (method === "applepay")      return "🍎";
-  return "🅿️";
+  if (method === "cartebancaire") return "card-outline";
+  if (method === "especes")       return "cash-outline";
+  if (method === "applepay")      return "logo-apple";
+  return "wallet-outline";
 };
 
 export default function RequestGuardHistory({ profile, parentNavigation }) {
@@ -48,6 +48,7 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
   const [confirmingId,    setConfirmingId]    = useState(null);
 
   const statusLabels = {
+  completed:                    'Terminé',
   pending:                      t.statusPending,
   awaiting_driver_confirmation: t.statusAwaitingConfirmation ?? "En attente du conducteur",
   paid:                         t.statusPaid ?? "Payé",
@@ -160,8 +161,8 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
                 </View>
 
                 <View style={styles.resInfoRow}>
-                  <Text style={styles.resInfoItem}>🕐 {res.estimatedArrival || "--"}</Text>
-                  <Text style={styles.resInfoItem}>{getPaymentIcon(res.paymentMethod)} {res.paymentMethod || t.payment}</Text>
+                  <Text style={styles.resInfoItem}><Ionicons name="time-outline" size={14} color={theme.textMuted} /> {res.estimatedArrival || "--"}</Text>
+                  <Text style={styles.resInfoItem}><Ionicons name={getPaymentIcon(res.paymentMethod)} size={14} color={theme.textMuted} /> {res.paymentMethod || t.payment}</Text>
                   <Text style={[styles.resInfoItem, { color: theme.brandAccent, fontWeight: "800" }]}>
                     {res.amount} DH
                   </Text>
@@ -186,7 +187,7 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
   {res.status === "pending" && res.paymentMethod === "especes" && (
   <View style={[styles.confirmBtn, { backgroundColor: theme.surfaceAlt, borderWidth: 1, borderColor: "#eab308" }]}>
     <Text style={[styles.confirmText, { color: "#eab308" }]}>
-      💵 {t.awaitingCashScan ?? "Confirmer sur l'onglet Dashboard"}
+      <Ionicons name="cash-outline" size={16} color="#eab308" /> {t.awaitingCashScan ?? "Confirmer sur l'onglet Dashboard"}
     </Text>
   </View>
 )}
@@ -194,7 +195,7 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
   {res.status === "awaiting_driver_confirmation" && (
     <View style={[styles.confirmBtn, { backgroundColor: theme.surfaceAlt, borderWidth: 1, borderColor: theme.brandAccent }]}>
       <Text style={[styles.confirmText, { color: theme.brandAccent }]}>
-        ⏳ {t.statusAwaitingConfirmation ?? "En attente du conducteur"}
+        <Ionicons name="hourglass-outline" size={16} color={theme.brandAccent} /> {t.statusAwaitingConfirmation ?? "En attente du conducteur"}
       </Text>
     </View>
   )}
@@ -237,7 +238,7 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
 
         {reservations.length === 0 ? (
           <View style={styles.emptyBox}>
-            <Text style={styles.emptyIcon}>📋</Text>
+            <Ionicons name="clipboard-outline" size={48} color={theme.brandAccent} style={{ marginBottom: 12 }} />
             <Text style={styles.emptyTitle}>{t.noHistory}</Text>
             <Text style={styles.emptySub}>{t.noReservationsSub}</Text>
           </View>
@@ -275,6 +276,14 @@ export default function RequestGuardHistory({ profile, parentNavigation }) {
                 <Text style={styles.infoLabel}>{t.amount}</Text>
                 <Text style={[styles.infoVal, { color: theme.brandAccent }]}>{res.amount ?? "—"} DH</Text>
               </View>
+              {res.status === 'confirmed' && (
+                <TouchableOpacity style={styles.confirmBtn} onPress={() => Alert.alert('Terminer le séjour', 'Confirmer le départ du véhicule et libérer sa place ?', [
+                  { text: 'Annuler', style: 'cancel' },
+                  { text: 'Confirmer', onPress: async () => { try { await completeReservation(res.id); } catch (e) { Alert.alert(t.error, e.message); } } },
+                ])}>
+                  <Text style={styles.confirmText}>Terminer le séjour</Text>
+                </TouchableOpacity>
+              )}
             </View>
           ))
         )}

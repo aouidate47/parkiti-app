@@ -18,7 +18,7 @@ import { Ionicons } from "@expo/vector-icons";
 import MapView, { Marker } from "react-native-maps";
 import * as Location from "expo-location";
 import { ACCENT, useTheme } from "../config/theme";
-const PIN_GREEN = require("../assets/pincolors/greencolor.png");
+const PIN_GREEN = require("../assets/pincolors/greencolor.webp");
 
 // ── Morocco bounding box ────────────────────
 // Nationwide scope, same box as GuardSetupScreen's MOROCCO_BOUNDS —
@@ -199,7 +199,7 @@ export default function LocationPickerScreen({ visible, initialCoords, initialAd
   return (
     <Modal visible={!!visible} animationType="slide" onRequestClose={onClose} presentationStyle="fullScreen">
     <View style={[s.flex, { backgroundColor: T.bg }]}>
-      <StatusBar barStyle={T.bg === "#0D1117" || T.bg === "#000000" ? "light-content" : "dark-content"} />
+      <StatusBar barStyle="light-content" />
 
       {/* ── Map (fills screen) ── */}
       <MapView

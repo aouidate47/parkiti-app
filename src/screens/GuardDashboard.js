@@ -8,9 +8,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   View, Text, TouchableOpacity, StyleSheet, ScrollView,
-  Alert, ActivityIndicator, Switch, Modal, AppState, Image,
+  Alert, ActivityIndicator, Switch, Modal, AppState, Image, Platform,
 } from "react-native";
 import MapView, { Marker, Polyline } from "react-native-maps";
+import AndroidGuardMapLibreMap from "../components/AndroidGuardMapLibreMap";
 import { doc, onSnapshot, collection, query, where, setDoc, serverTimestamp } from "firebase/firestore";
 import { db, auth } from "../config/firebase";
 import { signOut } from "firebase/auth";
@@ -32,12 +33,15 @@ const SUCCESS = "#47D77A";
 const DANGER  = "#FF5B65";
 const INFO    = "#4F8BFF";
 const WARNING = "#eab308";
+const OSRM_SERVER_URL = "https://router.project-osrm.org";
+const ROUTE_REFRESH_DISTANCE_METERS = 80;
+const ROUTE_RETRY_INTERVAL_MS = 15000;
 
 // Map pin images — same assets and thresholds as the driver screen.
-const PIN_GREEN  = require("../assets/pincolors/greencolor.png");
-const PIN_YELLOW = require("../assets/pincolors/yellowcolor.png");
-const PIN_RED    = require("../assets/pincolors/redcolor.png");
-const PIN_BLACK  = require("../assets/pincolors/blackcolor.png");
+const PIN_GREEN  = require("../assets/pincolors/greencolor.webp");
+const PIN_YELLOW = require("../assets/pincolors/yellowcolor.webp");
+const PIN_RED    = require("../assets/pincolors/redcolor.webp");
+const PIN_BLACK  = require("../assets/pincolors/blackcolor.webp");
 
 const getLotPin = (available, capacity, isOnline) => {
   if (!isOnline) return PIN_BLACK;
@@ -64,6 +68,39 @@ const haversineDistance = (a, b) => {
 };
 
 const formatDistance = (m) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`);
+
+const decodePolyline = (encoded) => {
+  const points = [];
+  let index = 0, latitude = 0, longitude = 0;
+  while (index < encoded.length) {
+    let result = 0, shift = 0, byte = null;
+    do { byte = encoded.charCodeAt(index++) - 63; result |= (byte & 0x1f) << shift; shift += 5; } while (byte >= 0x20);
+    latitude += result & 1 ? ~(result >> 1) : result >> 1;
+    result = 0; shift = 0;
+    do { byte = encoded.charCodeAt(index++) - 63; result |= (byte & 0x1f) << shift; shift += 5; } while (byte >= 0x20);
+    longitude += result & 1 ? ~(result >> 1) : result >> 1;
+    points.push({ latitude: latitude / 1e5, longitude: longitude / 1e5 });
+  }
+  return points;
+};
+
+const nearestRoutePoint = (point, routeCoords) => {
+  let nearestIndex = 0;
+  let nearestDistance = Infinity;
+  routeCoords.forEach((coordinate, index) => {
+    const distance = haversineDistance(point, coordinate);
+    if (distance < nearestDistance) {
+      nearestIndex = index;
+      nearestDistance = distance;
+    }
+  });
+  return { index: nearestIndex, distance: nearestDistance };
+};
+
+const routeAhead = (point, routeCoords) => {
+  const { index } = nearestRoutePoint(point, routeCoords);
+  return [point, ...routeCoords.slice(index + 1)];
+};
 
 function PinnedActions({ free, occupied, updating, onAction, t, T }) {
   const pa = useMemo(() => makePaStyles(T), [T]);
@@ -270,11 +307,82 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
     return ts == null || nowTick - ts < STALE_MS;
   }), [incoming, nowTick]);
 
+  const [driverRoutes, setDriverRoutes] = useState({});
+  const driverRoutesRef = useRef({});
+  const incomingDriversRef = useRef(incomingDrivers);
+  const lotIdRef = useRef(lotId);
+  const routeTargetRef = useRef(null);
+  const routeLastRequestAtRef = useRef({});
+  const routeRequestsInFlightRef = useRef(new Set());
+  incomingDriversRef.current = incomingDrivers;
+  lotIdRef.current = lotId;
+
   const reservedCount = incomingDrivers.filter((d) => d.status === "reservation").length;
   const navigatingCount = incomingDrivers.length - reservedCount;
 
   // Re-fit the camera only when drivers appear/disappear — not on every GPS tick.
   const driverKey = useMemo(() => incomingDrivers.map((d) => d.id).sort().join(","), [incomingDrivers]);
+
+  useEffect(() => {
+    if (!lotPoint) return;
+
+    const targetKey = `${lotPoint.latitude},${lotPoint.longitude}`;
+    if (routeTargetRef.current !== targetKey) {
+      routeTargetRef.current = targetKey;
+      driverRoutesRef.current = {};
+      routeLastRequestAtRef.current = {};
+      setDriverRoutes({});
+    }
+
+    const activeDriverIds = new Set(incomingDrivers.map((driver) => driver.id));
+    let routesChanged = false;
+    Object.keys(driverRoutesRef.current).forEach((driverId) => {
+      if (!activeDriverIds.has(driverId)) {
+        delete driverRoutesRef.current[driverId];
+        delete routeLastRequestAtRef.current[driverId];
+        routesChanged = true;
+      }
+    });
+    if (routesChanged) setDriverRoutes({ ...driverRoutesRef.current });
+
+    incomingDrivers.forEach(async (driver) => {
+      const driverPoint = { latitude: driver.lat, longitude: driver.lng };
+      const cachedRoute = driverRoutesRef.current[driver.id];
+      if (cachedRoute?.length && nearestRoutePoint(driverPoint, cachedRoute).distance <= ROUTE_REFRESH_DISTANCE_METERS) return;
+      if (routeRequestsInFlightRef.current.has(driver.id)) return;
+
+      const now = Date.now();
+      const lastRequestAt = routeLastRequestAtRef.current[driver.id] || 0;
+      if (now - lastRequestAt < ROUTE_RETRY_INTERVAL_MS) return;
+      routeLastRequestAtRef.current[driver.id] = now;
+      routeRequestsInFlightRef.current.add(driver.id);
+
+      const requestTargetKey = targetKey;
+      const requestLotId = lotId;
+      const url = `${OSRM_SERVER_URL}/route/v1/driving/${driver.lng},${driver.lat};${lotPoint.longitude},${lotPoint.latitude}?overview=full&geometries=polyline&steps=false`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) return;
+        const json = await response.json();
+        if (json.code !== "Ok" || !json.routes?.[0]?.geometry) return;
+        if (routeTargetRef.current !== requestTargetKey || lotIdRef.current !== requestLotId) return;
+        if (!incomingDriversRef.current.some((activeDriver) => activeDriver.id === driver.id)) return;
+
+        const coordinates = decodePolyline(json.routes[0].geometry);
+        if (coordinates.length < 2) return;
+        const nextRoutes = { ...driverRoutesRef.current, [driver.id]: coordinates };
+        driverRoutesRef.current = nextRoutes;
+        setDriverRoutes(nextRoutes);
+      } catch (error) {
+        if (error?.name !== "AbortError") console.warn("Guard route request failed:", error?.message);
+      } finally {
+        clearTimeout(timeout);
+        routeRequestsInFlightRef.current.delete(driver.id);
+      }
+    });
+  }, [incomingDrivers, lotId, lotPoint]);
 
   // Must stay BELOW driverKey (it uses it). Keeps the car markers redrawing for
   // one second after a driver appears/disappears so the SVG renders, then stops.
@@ -430,10 +538,34 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
     ? { ...lotPoint, latitudeDelta: 0.008, longitudeDelta: 0.008 }
     : { latitude: 31.6315, longitude: -7.9825, latitudeDelta: 0.02, longitudeDelta: 0.02 };
 
+  const mapDrivers = incomingDrivers.map((d) => {
+    const driverPoint = { latitude: d.lat, longitude: d.lng };
+    const route = driverRoutes[d.id];
+    const routeCoordinates = route?.length ? routeAhead(driverPoint, route) : null;
+    return {
+      ...d,
+      routeCoordinates,
+      color: d.status === "reservation" ? SUCCESS : INFO,
+    };
+  });
+
   return (
     <View style={styles.container}>
 
       {/* MAP */}
+      {Platform.OS === "android" ? (
+        <AndroidGuardMapLibreMap
+          ref={mapRef}
+          initialRegion={initialRegion}
+          lotPoint={lotPoint}
+          lotPin={getLotPin(free, totalSpots, isOnline)}
+          lotLabel={isOnline ? free : (t.closed ?? "Fermé")}
+          drivers={mapDrivers}
+          styles={styles}
+          isDarkTheme={T.isDark}
+          onMapReady={() => setMapReady(true)}
+        />
+      ) : (
       <MapView
         ref={mapRef}
         style={StyleSheet.absoluteFill}
@@ -468,19 +600,23 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
           </Marker>
         )}
 
-        {/* Incoming drivers: one line + one car each */}
+        {/* Incoming drivers: road route + one car each */}
         {lotPoint && incomingDrivers.map((d) => {
           const color = d.status === "reservation" ? SUCCESS : INFO;
           const driverPoint = { latitude: d.lat, longitude: d.lng };
+          const route = driverRoutes[d.id];
+          const routeCoordinates = route?.length ? routeAhead(driverPoint, route) : null;
           return (
             <React.Fragment key={d.id}>
-              <Polyline
-                coordinates={[driverPoint, lotPoint]}
-                strokeColor={color}
-                strokeWidth={4}
-                lineCap="round"
-                lineJoin="round"
-              />
+              {routeCoordinates?.length > 1 && (
+                <Polyline
+                  coordinates={routeCoordinates}
+                  strokeColor={color}
+                  strokeWidth={4}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+              )}
               <Marker
                 key={`${d.id}-${d.status}`}
                 coordinate={driverPoint}
@@ -497,6 +633,7 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
           );
         })}
       </MapView>
+      )}
 
       {/* TOP STACK — floats over the map; touches pass through the gaps */}
       <View style={styles.topStack} pointerEvents="box-none">
@@ -597,6 +734,7 @@ export default function GuardDashboardContent({ profile, parentNavigation, lastS
 
         {showAlert && (
           <View style={styles.aiAlertCard}>
+            <Feather name="alert-triangle" size={18} color={WARNING} style={{ marginRight: 8 }} />
             <Text style={styles.aiAlertText}>{aiAlert}</Text>
             <TouchableOpacity
               style={styles.aiAlertDismiss}

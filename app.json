@@ -13,8 +13,8 @@
       "bundleIdentifier": "com.ayoub911.marrakechsmartparking",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
-        "NSCameraUsageDescription": "Nous avons besoin de la caméra pour prendre votre photo de profil.",
-        "NSPhotoLibraryUsageDescription": "Nous avons besoin d'accéder à vos photos pour choisir une photo de profil."
+        "NSCameraUsageDescription": "Nous utilisons la caméra pour photographier le recto et le verso de votre CIN ou votre photo de profil.",
+        "NSPhotoLibraryUsageDescription": "Nous utilisons votre photothèque pour choisir les photos de votre CIN ou votre photo de profil."
       }
     },
     "plugins": [
@@ -24,20 +24,26 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Nous avons besoin d'accéder à vos photos pour choisir une photo de profil.",
-          "cameraPermission": "Nous avons besoin de la caméra pour prendre votre photo de profil."
-        }
-      ],
-      [
-        "@stripe/stripe-react-native",
-        {
-          "merchantIdentifier": "merchant.com.marrakechsmartparking",
-          "enableGooglePay": false
+          "photosPermission": "Nous utilisons votre photothèque pour choisir les photos de votre CIN ou votre photo de profil.",
+          "cameraPermission": "Nous utilisons la caméra pour photographier le recto et le verso de votre CIN ou votre photo de profil."
         }
       ],
       "expo-splash-screen",
       "expo-status-bar",
-      "expo-asset"
+      "expo-asset",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "enableBundleCompression": true,
+            "enablePngCrunchInReleaseBuilds": true,
+            "useLegacyPackaging": true
+          }
+        }
+      ],
+      "@maplibre/maplibre-react-native"
     ],
     "extra": {
       "eas": {

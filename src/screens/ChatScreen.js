@@ -17,6 +17,7 @@ import {
 import { db, auth } from "../config/firebase";
 import { useTheme, SHADOW } from "../config/theme";
 import { getAvatarSource } from "../config/avatars";
+import { Ionicons } from "@expo/vector-icons";
 
 // Semantic colors — fixed across light/dark
 const SUCCESS = "#47D77A";
@@ -183,7 +184,7 @@ export default function ChatScreen({ navigation, route }) {
           contentContainerStyle={styles.messagesList}
           ListEmptyComponent={
             <View style={styles.emptyChat}>
-              <Text style={styles.emptyChatIcon}>💬</Text>
+              <Ionicons name="chatbubbles-outline" size={48} color={T.brandAccent} style={{ marginBottom: 12 }} />
               <Text style={styles.emptyChatText}>Envoyez un message pour commencer</Text>
             </View>
           }

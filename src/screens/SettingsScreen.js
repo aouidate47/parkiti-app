@@ -1,4 +1,4 @@
-// SettingsScreen.js — Paramètres from DrawerMenuScreen — dark/light aware
+// SettingsScreen.js — Paramètres from DrawerMenuScreen — dark theme
 
 import React, { useState, useEffect, useMemo } from "react";
 import {
@@ -115,23 +115,6 @@ export default function SettingsScreen({ navigation }) {
               {i < LANGS.length - 1 && <View style={styles.rowDivider} />}
             </React.Fragment>
           ))}
-        </View>
-
-        {/* Theme */}
-        <Text style={styles.sectionLabel}>{t.theme}</Text>
-        <View style={styles.card}>
-          <View style={styles.settingRow}>
-            <View style={styles.settingInfo}>
-              <Text style={styles.settingTitle}>{t.themeMode}</Text>
-              <Text style={styles.settingSub}>{t.themeModeDescription}</Text>
-            </View>
-            <Text style={[styles.settingSub, { textAlign: "right" }]}
-              numberOfLines={1}
-              ellipsizeMode="tail"
-            >
-              {theme.isDark ? t.dark : t.light}
-            </Text>
-          </View>
         </View>
 
         {/* Account */}

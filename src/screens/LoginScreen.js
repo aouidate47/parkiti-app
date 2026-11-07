@@ -8,13 +8,14 @@
 //  "email" en interne. On reconstruit le même pseudo-email à partir du
 //  numéro de téléphone saisi ici pour que loginUser() trouve le bon compte.
 //  Si vous passez un jour à une auth téléphone native, remplacez
-//  pseudoEmailFromPhone + loginUser par votre flux téléphone.
+//  pseudoEmailCandidates + loginUser par votre flux téléphone.
 // ─────────────────────────────────────────────
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef } from "react";
 import {
   View,
   Text,
+  ScrollView,
   TextInput,
   TouchableOpacity,
   StyleSheet,
@@ -30,46 +31,84 @@ import { loginUser, getUserProfile, logoutUser } from "../services/auth";
 import { SHADOW, useTheme } from "../config/theme";
 import { isValidPhone, pseudoEmailCandidates } from "../utils/phone";
 
+// Errors that mean "this pseudo-email is not the right account" → try next candidate
+const WRONG_ACCOUNT = [
+  "auth/invalid-credential",
+  "auth/user-not-found",
+  "auth/wrong-password",
+  "auth/invalid-email",
+];
+
+const friendlyError = (e) => {
+  switch (e?.code) {
+    case "auth/invalid-credential":
+    case "auth/user-not-found":
+    case "auth/wrong-password":
+      return "Numéro de téléphone ou mot de passe incorrect.";
+    case "auth/too-many-requests":
+      return "Trop de tentatives. Réessayez plus tard.";
+    case "auth/network-request-failed":
+      return "Problème de connexion. Vérifiez votre réseau.";
+    case "auth/user-disabled":
+      return "Ce compte a été désactivé.";
+    default:
+      return e?.message || "Une erreur est survenue. Réessayez.";
+  }
+};
+
 export default function LoginScreen({ navigation }) {
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const submitting = useRef(false);
+  const passwordInputRef = useRef(null);
 
   const theme = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
 
   const handleLogin = async () => {
-    if (!phone || !password) {
-      Alert.alert("Erreur", "Veuillez saisir votre numéro et mot de passe.");
+    if (submitting.current) return;
+    const cleanPhone = phone.trim();
+
+    if (!cleanPhone || !password) {
+      Alert.alert("Erreur", "Veuillez saisir votre téléphone et votre mot de passe.");
       return;
     }
-    if (!isValidPhone(phone)) {
-      Alert.alert("Erreur", "Numéro de téléphone invalide (ex : +212612345678).");
+    if (!isValidPhone(cleanPhone)) {
+      Alert.alert("Erreur", "Numéro de téléphone invalide.");
       return;
     }
+
+    submitting.current = true;
     setLoading(true);
     try {
-      const WRONG_ACCOUNT = ["auth/invalid-credential", "auth/user-not-found", "auth/wrong-password", "auth/invalid-email"];
-let user = null;
-let lastErr = null;
-for (const email of pseudoEmailCandidates(phone)) {
-  try {
-    user = await loginUser(email, password);
-    break;
-  } catch (e) {
-    lastErr = e;
-    if (!WRONG_ACCOUNT.includes(e.code)) break; // lockout, network, throttling: stop trying
-  }
-}
-if (!user) throw lastErr;
+      // Phone accounts use a generated Firebase email ID internally.
+      let user = null;
+      let lastErr = null;
+
+      for (const email of pseudoEmailCandidates(cleanPhone)) {
+        try {
+          user = await loginUser(email, password);
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (!WRONG_ACCOUNT.includes(e.code)) break; // lockout, network, throttling: stop
+        }
+      }
+
+      if (!user) throw lastErr ?? new Error("Connexion impossible.");
+
+      const token = await user.getIdTokenResult();
+      if (token.claims.emailVerificationRequired && !token.claims.email_verified) return;
       const profile = await getUserProfile(user.uid);
 
       if (!profile) {
+        await logoutUser();
         Alert.alert("Erreur", "Profil utilisateur introuvable.");
         return;
       }
+
       const restUntil = profile.suspendedUntil?.toMillis?.() ?? 0;
-      
       if (restUntil > Date.now()) {
         await logoutUser();
         Alert.alert(
@@ -88,8 +127,10 @@ if (!user) throw lastErr;
         });
       }
     } catch (err) {
-      Alert.alert("Échec de connexion", err.message);
+      console.log("login error:", err?.code, err?.message);
+      Alert.alert("Échec de connexion", friendlyError(err));
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
@@ -104,18 +145,22 @@ if (!user) throw lastErr;
         <View style={styles.decorTop} />
         <View style={styles.decorBottom} />
 
-        <View style={styles.content}>
+        <ScrollView
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.brandBlock}>
-  <View style={styles.logoShadowWrap}>
-    <Image
-      source={require("../../logo/loginlogo.png")}
-      style={styles.brandLogoImage}
-      resizeMode="contain"
-    />
-  </View>
+            <View style={styles.logoShadowWrap}>
+              <Image
+                source={require("../../logo/loginlogo.webp")}
+                style={styles.brandLogoImage}
+                resizeMode="contain"
+              />
+            </View>
 
-  <Text style={styles.brandSubtitle}>Trouvez votre place en quelques secondes</Text>
-</View>                     
+            <Text style={styles.brandSubtitle}>Trouvez votre place en quelques secondes</Text>
+          </View>
 
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Bienvenue</Text>
@@ -126,30 +171,51 @@ if (!user) throw lastErr;
               style={styles.input}
               value={phone}
               onChangeText={setPhone}
-              placeholder="+212612345678"
+              placeholder="0612345678"
               placeholderTextColor={theme.textMuted}
               keyboardType="phone-pad"
               autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="next"
+              blurOnSubmit={false}
+              onSubmitEditing={() => passwordInputRef.current?.focus()}
             />
 
             <Text style={styles.label}>Mot de passe</Text>
             <TextInput
+              ref={passwordInputRef}
               style={styles.input}
               value={password}
               onChangeText={setPassword}
               placeholder="••••••••"
               placeholderTextColor={theme.textMuted}
               secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              onSubmitEditing={handleLogin}
+              returnKeyType="go"
             />
 
-            <TouchableOpacity style={styles.button} onPress={handleLogin} disabled={loading}>
+            <TouchableOpacity
+              style={[styles.button, loading && { opacity: 0.7 }]}
+              onPress={handleLogin}
+              disabled={loading}
+              activeOpacity={0.85}
+            >
               {loading
-                ? <ActivityIndicator color={theme.brandAccent} />
+                ? <ActivityIndicator color="#0D1117" />
                 : <Text style={styles.buttonText}>SE CONNECTER</Text>
               }
             </TouchableOpacity>
 
-            <TouchableOpacity onPress={() => Alert.alert("Mot de passe oublié", "La réinitialisation du mot de passe n'est pas encore disponible.")}>
+            <TouchableOpacity
+              onPress={() =>
+                Alert.alert(
+                  "Mot de passe oublié",
+                  "La réinitialisation du mot de passe n'est pas encore disponible."
+                )
+              }
+            >
               <Text style={styles.forgotLink}>Mot de passe oublié ?</Text>
             </TouchableOpacity>
 
@@ -161,7 +227,7 @@ if (!user) throw lastErr;
           <Text style={styles.creditText}>
             © 2026 Parkiti · Maroc | All rights reserved.
           </Text>
-        </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </TouchableWithoutFeedback>
   );
@@ -191,16 +257,16 @@ const makeStyles = (T) => StyleSheet.create({
     backgroundColor: T.decorBottom,
   },
   logoShadowWrap: {
-  ...Platform.select({
-    ios: {
-      shadowColor: "#000",
-      shadowOffset: { width: 0, height: 6 },
-      shadowOpacity: 0.35,
-      shadowRadius: 10,
-    },
-    android: {},
-  }),
-  borderRadius: 16,
+    ...Platform.select({
+      ios: {
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.35,
+        shadowRadius: 10,
+      },
+      android: {},
+    }),
+    borderRadius: 16,
   },
   brandLogoImage: {
     width: 200,
@@ -215,9 +281,10 @@ const makeStyles = (T) => StyleSheet.create({
     letterSpacing: 0.5,
   },
   content: {
-    flex: 1,
+    flexGrow: 1,
     justifyContent: "center",
     paddingHorizontal: 24,
+    paddingVertical: 16,
   },
   brandBlock: {
     alignItems: "center",
